@@ -183,7 +183,7 @@ Corrections de la simulation reprises : détection des programmes dans `~/.local
 
 ## 9 quater. Hooks des autres assistants (2026-11-26)
 
-Protection et rappel pour Copilot CLI (`.github/hooks/ai-env.json` : `preToolUse`, `agentStop`), Gemini CLI (`.gemini/settings.json` : `BeforeTool`, `AfterAgent`), Cursor (`.cursor/hooks.json` : `preToolUse`, `stop`) et Codex (`.codex/hooks.json` : `PreToolUse`, `Stop`), d'après leur documentation officielle. `ai-env hook pretool|stop --format <assistant>` lit l'entrée et répond dans le format de chacun. Pour les assistants dont on ne lit pas le transcript, l'activité de la session vient de `git status`. Une commande de repli garantit qu'un ai-env absent ne bloque jamais l'assistant. Non essayés en vrai.
+Protection et rappel pour Copilot CLI (`.github/hooks/ai-env.json` : `preToolUse`, `agentStop`), Gemini CLI (`.gemini/settings.json` : `BeforeTool`, `AfterAgent`), Cursor (`.cursor/hooks.json` : `preToolUse`, `stop`) et Codex (`.codex/hooks.json` : `PreToolUse`, `Stop`), d'après leur documentation officielle. `ai-env hook pretool|stop --format <assistant>` lit l'entrée et répond dans le format de chacun. Pour les assistants dont on ne lit pas le transcript, l'activité de la session vient de `git status`. Une commande de repli garantit qu'un ai-env absent ne bloque jamais l'assistant, sous sh comme sous PowerShell (Copilot CLI sous Windows ; il lit aussi `.claude/settings.json`). Non essayés en vrai dans les assistants ; commandes vérifiées sous PowerShell 5.1 et 7.
 
 ## 9 quinquies. Noms anglais et étiquettes (2026-11-26)
 

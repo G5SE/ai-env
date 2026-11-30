@@ -57,6 +57,26 @@ sortie_cursor="$(echo '{}' | env PATH=/usr/bin:/bin sh -c "$cmd_cursor")"
 echo '{}' | env PATH=/usr/bin:/bin sh -c "$cmd_copilot" > "$T/sans.txt"; code=$?
 verifie "Cursor : « allow » même sans ai-env" '[ "$sortie_cursor" = "{\"permission\": \"allow\"}" ]'
 verifie "Copilot : code 0 et silence sans ai-env (un échec refuserait l'outil)" '[ $code -eq 0 ] && [ ! -s "$T/sans.txt" ]'
+verifie "Copilot : variante PowerShell (Windows) qui finit par exit 0, et cwd à la racine du dépôt" 'json "$P/.github/hooks/ai-env.json" "h=d[\"hooks\"]; assert all(\"Get-Command ai-env\" in e[0][\"powershell\"] and e[0][\"powershell\"].endswith(\"exit 0\") and e[0][\"cwd\"]==\".\" for e in h.values())"'
+cmd_claude="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["PreToolUse"][0]["hooks"][0]["command"])' "$P/.claude/settings.json")"
+echo '{}' | env PATH=/usr/bin:/bin sh -c "$cmd_claude" > /dev/null 2>&1; code=$?
+verifie "Claude Code (fichier aussi lu par Copilot CLI) : code 0 sans ai-env" '[ $code -eq 0 ]'
+if command -v pwsh > /dev/null; then
+  cmd_ps="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["preToolUse"][0]["powershell"])' "$P/.github/hooks/ai-env.json")"
+  echo '{}' | env PATH=/usr/bin:/bin pwsh -NoProfile -Command "$cmd_ps" > "$T/ps.txt" 2>&1; code=$?
+  verifie "PowerShell : code 0 et silence sans ai-env" '[ $code -eq 0 ] && [ ! -s "$T/ps.txt" ]'
+fi
+python3 - "$P/.claude/settings.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["hooks"]["PreToolUse"] = [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "ai-env hook pretool"}]}]
+d["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "ai-env hook stop"}]}]
+json.dump(d, open(sys.argv[1], "w"), indent=2)
+EOF
+ae context generate > /dev/null
+verifie "mise à jour : anciens hooks Claude (commande nue) remplacés, sans doublon" 'json "$P/.claude/settings.json" "h=d[\"hooks\"]; c=[x[\"command\"] for e in (\"PreToolUse\",\"Stop\") for g in h[e] for x in g[\"hooks\"]]; assert c==[\"ai-env hook pretool; exit 0\",\"ai-env hook stop; exit 0\"], c"'
+PYTHONIOENCODING=ascii ae doctor > "$T/ascii.txt" 2>&1
+verifie "sortie redirigée dans un encodage non UTF-8 : pas de plantage sur « ✓ »" '! grep -q UnicodeEncodeError "$T/ascii.txt" && grep -q "✓" "$T/ascii.txt"'
 
 echo "Rappel de fin de session : chaque format"
 stop() { printf '%s' "$2" | python3 "$AE" --dir "$P" hook stop --format "$1"; }

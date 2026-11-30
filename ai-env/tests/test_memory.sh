@@ -258,7 +258,7 @@ python3 "$AE" --dir "$P10" --catalog "$CAT" context generate < /dev/null > "$T/f
 verifie "deuxième passage : rien à convertir" '! grep -q "anglais" "$T/fr2.txt"'
 
 echo "Rappel de fin de session (hook Stop de Claude Code)"
-verifie "hook Stop installé dans .claude/settings.json" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"hooks\"][\"Stop\"][0][\"hooks\"][0][\"command\"]==\"ai-env hook stop\"" "$P/.claude/settings.json"'
+verifie "hook Stop installé dans .claude/settings.json" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"hooks\"][\"Stop\"][0][\"hooks\"][0][\"command\"]==\"ai-env hook stop; exit 0\"" "$P/.claude/settings.json"'
 TR="$T/transcript.jsonl"
 cat > "$TR" <<'J'
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/x/named.conf.local"}}]}}
@@ -321,6 +321,10 @@ sed -i '/^protect_memory: false/d' "$P/.ai/config.yaml"; ae context generate > /
 echo "Garde-fou : vérification avant chaque commit (hook Git, tous les assistants)"
 PC="$(git -C "$P" rev-parse --git-path hooks)/pre-commit"; case "$PC" in /*) ;; *) PC="$P/$PC";; esac
 verifie "hook pre-commit installé et exécutable" '[ -x "$PC" ] && grep -q "ai-env hook pre-commit" "$PC"'
+verifie "hook pre-commit : fins de ligne LF, plus de « exec python3 » (absent sous Windows)" '! grep -q "$(printf "\r")" "$PC" && ! grep -q "exec python3" "$PC"'
+sed "s#$(dirname "$AE")/ai-env#/introuvable/ai-env#g" "$PC" > "$T/pc-sans.sh"
+(cd "$P" && env PATH=/usr/bin:/bin sh "$T/pc-sans.sh" > /dev/null 2>&1); code=$?
+verifie "hook pre-commit sans ai-env ni interpréteur utilisable : commit autorisé (code 0)" '[ $code -eq 0 ]'
 git -C "$P" add -A && { git -C "$P" commit -qm "avant garde-fou" > /dev/null || true; }
 F="$(ls "$P"/.ai/memory/decisions/*.md | head -1)"
 cp "$F" "$T/sauve.md"; echo "mot de passe = Hunter2Secret!" >> "$F"; git -C "$P" add "$F"
