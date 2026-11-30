@@ -1,24 +1,145 @@
 # AI-ENV
 
-**ai-env** ([`ai-env/`](ai-env/)) prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Copilot, Gemini), leur donne une mémoire commune versionnée dans Git (`.ai/`), et installe les outils éprouvés (rtk, CodeGraph, Context7, Jira…) sans les recoder. Script Python 3 sans dépendance : il ne consomme aucun token.
+**ai-env** prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Copilot CLI, Gemini CLI) et leur donne une **mémoire commune, courte et versionnée dans Git** (`.ai/`). Il installe aussi des outils éprouvés (rtk, CodeGraph, Context7, Jira…) sans les recoder.
+
+Script Python 3 sans dépendance : ai-env lui-même **ne consomme aucun token**.
+
+État : **version 0.1.0, en test**. Essayée sur un projet de démonstration avec Claude Code, pas encore sur un vrai projet (voir [Limites](#limites)).
+
+## À quoi ça sert
+
+| Problème | Ce que fait ai-env |
+|---|---|
+| Chaque assistant a son fichier d'instructions | Un seul `AGENTS.md`, vers lequel les autres fichiers renvoient |
+| L'assistant oublie d'une session à l'autre | Une mémoire dans le dépôt : un fait court par fichier, avec sa source |
+| Une décision prise à l'oral n'est pas dans le code | Elle est écrite dans la mémoire, que les assistants lisent en début de tâche |
+| La mémoire se remplit de n'importe quoi | Contrôles automatiques (source, secrets, doublons) et relecture humaine |
+| Installer et régler les mêmes outils à chaque projet | Un catalogue de modules, installés à la demande |
+
+## Démarrage
+
+Il faut Python 3 et Git. Testé sous Linux.
 
 ```bash
-git clone https://github.com/G5SE/ai-env.git   # une seule fois
-cd mon-projet
-python3 /chemin/vers/ai-env/ai-env/ai-env init --dry-run   # voir ce qui serait fait
-python3 /chemin/vers/ai-env/ai-env/ai-env init
+git clone https://github.com/G5SE/ai-env.git ~/ai-env     # une seule fois
+
+cd mon-projet                                             # votre projet, un dépôt Git
+python3 ~/ai-env/ai-env/ai-env init --dry-run             # voir ce qui serait fait, sans rien modifier
+python3 ~/ai-env/ai-env/ai-env init                       # répondre aux questions : profil, assistants, modules
+ai-env doctor                                             # vérifier l'installation
 ```
 
-## Documentation
+`init` propose de créer la commande `ai-env` (un lien dans `~/.local/bin`, qui doit être dans le PATH). Les assistants en ont besoin pour chercher et proposer des connaissances.
 
-- `ai-env/README.md` : commandes, fichiers créés, mémoire, modules
-- `docs/ai-env.md` : spécification
-- `docs/essai-ai-env.md` : essai avec de vraies sessions Claude Code
-- `docs/roadmap.md` : feuille de route et décisions
-- `docs/idees-ecartees.md` : idées écartées ou reportées, et pourquoi
-- `docs/principes-et-verifications.md` : principes et réponses de la documentation officielle
+> **Avant d'installer :** certains modules installent un programme sur la machine. rtk, proposé dans tous les profils, ajoute un hook **global**, qui concerne tous vos projets. Lisez la sortie de `--dry-run`.
 
-Le plugin Claude Code « flow » (lots, phases, reprise) a été retiré le 2026-11-25.
+`init` peut être relancé. Vos fichiers existants sont gardés : ai-env ajoute seulement ses blocs, entre `<!-- ai-env:debut -->` et `<!-- ai-env:fin -->`, et ses propres entrées dans les fichiers de réglages.
+
+## Arborescence après l'installation
+
+Exemple avec les cinq assistants (vous n'avez que les fichiers de ceux que vous choisissez).
+
+```text
+mon-projet/
+├── AGENTS.md                       instructions communes à tous les assistants
+├── CLAUDE.md                       Claude Code : importe AGENTS.md, l'index et ses consignes
+├── GEMINI.md                       Gemini CLI : renvoie à AGENTS.md
+├── Makefile                        créé par ai-env ; make test rempli si l'outil de test est reconnu
+├── .gitignore                      complété : .ai/local/, réglages propres à la machine
+│
+├── .ai/                            le cœur d'ai-env
+│   ├── config.yaml                 réglages du projet
+│   ├── memory/                     les connaissances validées
+│   │   ├── index.md                généré : une ligne par connaissance
+│   │   ├── architecture/           comment le projet est construit
+│   │   ├── decisions/              les choix à respecter
+│   │   ├── operations/             comment faire : lancer, tester, déployer
+│   │   └── experiences/            pièges rencontrés et solutions
+│   ├── inbox/
+│   │   ├── proposed/               propositions en attente de relecture
+│   │   └── rejected/               refus, avec leur raison
+│   ├── agents/                     consignes propres à chaque assistant (<assistant>.md)
+│   ├── integrations/               modules installés, sans secret
+│   └── local/                      propre à la machine, ignoré par Git
+│
+├── .claude/settings.json           Claude Code : permissions et hooks
+├── .codex/hooks.json               Codex : hooks
+├── .cursor/hooks.json              Cursor : hooks
+├── .cursor/rules/ai-env.mdc        Cursor : renvoie à AGENTS.md
+├── .gemini/settings.json           Gemini CLI : hooks
+├── .github/copilot-instructions.md Copilot : renvoie à AGENTS.md
+└── .github/hooks/ai-env.json       Copilot CLI : hooks
+```
+
+ai-env installe aussi un hook Git `pre-commit` dans `.git/hooks/` et, selon les modules, un fichier `.mcp.json`.
+
+**À committer :** tout sauf ce que `.gitignore` écarte. Les autres personnes du projet récupèrent ainsi la même mémoire. Le hook Git et les programmes sont propres à chaque machine : chacun lance `ai-env init`.
+
+## La mémoire au quotidien
+
+1. En début de tâche, l'assistant lit `.ai/memory/index.md`, puis seulement les fichiers utiles.
+2. Quand il apprend un fait durable, il le propose avec `ai-env memory propose`. Un hook de fin de session le lui rappelle s'il a modifié des fichiers sans rien proposer.
+3. Après les contrôles, la proposition est :
+   - **publiée directement** pour `operations` et `experiences` ;
+   - **mise en attente** pour `architecture` et `decisions`, jusqu'à votre relecture.
+4. Vous relisez avec `ai-env memory review`, puis vous partagez avec `ai-env sync`.
+
+Vous pouvez aussi ajouter une connaissance vous-même :
+
+```bash
+ai-env memory propose --category decisions \
+  --title "TTL des zones de test" \
+  --source "réunion du 2026-11-23" \
+  --text "Les zones de test et de recette ont un TTL de 300 secondes."
+
+ai-env memory review          # accepter, refuser (avec la raison) ou passer
+ai-env memory search "TTL"    # retrouver
+```
+
+Le résultat est un petit fichier lisible, par exemple `.ai/memory/decisions/dec-001-ttl-des-zones-de-test.md`. Ne modifiez pas ces dossiers à la main : passez par `ai-env`.
+
+## Commandes principales
+
+| Commande | Effet |
+|---|---|
+| `ai-env init` | prépare le projet |
+| `ai-env doctor` | bilan complet ; code 1 s'il y a une alerte |
+| `ai-env status` | résumé : assistants, modules, mémoire, propositions en attente |
+| `ai-env memory propose` | propose une connaissance |
+| `ai-env memory review` | relecture humaine ; `--stale` pour celles dont un fichier cité a changé |
+| `ai-env memory search "<mots>"` | cherche dans la mémoire, les propositions et les refus |
+| `ai-env memory archive <id>` | archive une connaissance |
+| `ai-env sync` | committe la mémoire, récupère ; envoie avec `--push` |
+| `ai-env module list` / `install` / `remove` | gère les modules |
+| `ai-env update` | met à jour ai-env, puis les fichiers générés |
+
+## Modules et profils
+
+| Profil | Modules proposés par défaut |
+|---|---|
+| `minimal` | permissions de base, rtk |
+| `solo` | minimal + CodeGraph |
+| `team` | solo + GitHub (gh) |
+
+Au choix : Context7, Serena (incompatible avec CodeGraph), Jira Cloud, Jira d'entreprise. Les secrets (jeton Jira) ne sont pas écrits dans le projet.
+
+## Limites
+
+- Claude Code a été essayé en vrai. Les hooks de Codex, Cursor, Copilot CLI et Gemini CLI suivent leur documentation (novembre 2026) mais **n'ont pas été essayés**.
+- Les réglages et serveurs MCP des modules ne concernent que Claude Code ; les autres assistants reçoivent les instructions, la mémoire et les hooks.
+- macOS probable, Windows non testé.
+- D'après sa documentation, Gemini CLI a été remplacé par Antigravity CLI en juin 2026 : ai-env vise encore Gemini CLI.
+
+Un problème, un retour ? Ouvrez un ticket (*Issues*) sur GitHub, avec la sortie de `ai-env doctor` après avoir vérifié qu'elle ne contient rien de privé.
+
+## Pour aller plus loin
+
+- [`ai-env/README.md`](ai-env/README.md) : référence complète (options, contrôles, garde-fous, catalogue)
+- [`docs/ai-env.md`](docs/ai-env.md) : spécification
+- [`docs/essai-ai-env.md`](docs/essai-ai-env.md) : essai avec de vraies sessions Claude Code
+- [`docs/roadmap.md`](docs/roadmap.md) : feuille de route et décisions
+- [`docs/idees-ecartees.md`](docs/idees-ecartees.md) : idées écartées ou reportées
+- [`docs/principes-et-verifications.md`](docs/principes-et-verifications.md) : principes et vérifications
 
 ## Licence
 

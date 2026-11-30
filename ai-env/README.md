@@ -83,7 +83,7 @@ Contrôles : catégorie, titre d'une ligne, **source obligatoire**, texte de 40 
 
 `replaces` passe l'ancienne connaissance en `superseded` ; `memory archive` en `archived`. Rien n'est supprimé : Git garde l'historique.
 
-Une connaissance qui cite des fichiers (`files:`) est **à revoir** quand l'un d'eux disparaît ou change (commit) après sa date : `status` et `doctor` le signalent, `memory review --a-revoir` permet de la confirmer (champ `verified:` mis à la date du jour), de la mettre à jour ou de l'archiver.
+Une connaissance qui cite des fichiers (`files:`) est **à revoir** quand l'un d'eux disparaît ou change (commit) après sa date : `status` et `doctor` le signalent, `memory review --stale` permet de la confirmer (champ `verified:` mis à la date du jour), de la mettre à jour ou de l'archiver.
 
 Pour tous les assistants, `status`, `sync` et `doctor` rappellent quand 5 commits hors `.ai/` ont été faits depuis la dernière connaissance.
 
