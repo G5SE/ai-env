@@ -19,3 +19,7 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init
 - `docs/principes-et-verifications.md` : principes et réponses de la documentation officielle
 
 Le plugin Claude Code « flow » (lots, phases, reprise) a été retiré le 2026-11-25.
+
+## Licence
+
+[MIT](LICENSE)
