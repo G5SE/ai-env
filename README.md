@@ -18,7 +18,7 @@ Script Python 3 sans dépendance : ai-env lui-même **ne consomme aucun token**.
 
 ## Démarrage
 
-Il faut Python 3 et Git. Testé sous Linux.
+Il faut Python 3 et Git. Testé sous Linux et sous Windows (voir plus bas).
 
 ```bash
 git clone https://github.com/G5SE/ai-env.git ~/ai-env     # une seule fois
@@ -30,6 +30,8 @@ ai-env doctor                                             # vérifier l'installa
 ```
 
 `init` propose de créer la commande `ai-env` (un lien dans `~/.local/bin`, qui doit être dans le PATH). Les assistants en ont besoin pour chercher et proposer des connaissances.
+
+**Sous Windows** (PowerShell, Git for Windows) : lancer `python …\ai-env\ai-env\ai-env init`, puis ajouter le dossier `ai-env\ai-env` au PATH de l'utilisateur ; `init` affiche la commande à copier. Le lanceur `ai-env.cmd` de ce dossier rend la commande `ai-env` disponible dans PowerShell, `cmd` et les hooks des assistants. Rouvrir ensuite le terminal et l'assistant.
 
 > **Avant d'installer :** certains modules installent un programme sur la machine. rtk, proposé dans tous les profils, ajoute un hook **global**, qui concerne tous vos projets. Lisez la sortie de `--dry-run`.
 
@@ -127,7 +129,7 @@ Au choix : Context7, Serena (incompatible avec CodeGraph), Jira Cloud, Jira d'en
 
 - Claude Code a été essayé en vrai. Les hooks de Codex, Cursor, Copilot CLI et Gemini CLI suivent leur documentation (novembre 2026) mais **n'ont pas été essayés**.
 - Les réglages et serveurs MCP des modules ne concernent que Claude Code ; les autres assistants reçoivent les instructions, la mémoire et les hooks.
-- macOS probable, Windows non testé.
+- macOS probable. Windows : init, hooks Copilot CLI (PowerShell 5.1 et 7) et hook Git `pre-commit` (Git for Windows) vérifiés ; Copilot CLI n'a pas été lancé en vrai.
 - D'après sa documentation, Gemini CLI a été remplacé par Antigravity CLI en juin 2026 : ai-env vise encore Gemini CLI.
 
 Un problème, un retour ? Ouvrez un ticket (*Issues*) sur GitHub, avec la sortie de `ai-env doctor` après avoir vérifié qu'elle ne contient rien de privé.

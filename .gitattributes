@@ -1,0 +1,4 @@
+# Le script et les tests sont lus par sh et Python : LF partout, même sous Windows (core.autocrlf).
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf

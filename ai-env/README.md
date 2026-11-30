@@ -13,7 +13,7 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init --dry-run   # voir ce qui serait 
 python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis installation
 ```
 
-`init` propose de créer la commande `ai-env` (lien dans `~/.local/bin`) : les assistants l'appellent pour chercher et proposer des connaissances. `~/.local/bin` doit être dans le PATH.
+`init` propose de créer la commande `ai-env` (lien dans `~/.local/bin`) : les assistants l'appellent pour chercher et proposer des connaissances. `~/.local/bin` doit être dans le PATH. Sous Windows, ajouter ce dossier (celui du lanceur `ai-env.cmd`) au PATH de l'utilisateur : `init` affiche la commande PowerShell.
 
 ## Commandes
 
@@ -170,7 +170,8 @@ Modules présents et configurés sur cette machine, programme installé dans `~/
 
 - Réglages et serveurs MCP écrits pour Claude Code seulement ; les autres assistants reçoivent les instructions et la mémoire.
 - Pas encore de serveur MCP pour la mémoire : les assistants passent par la commande `ai-env`.
-- Testé sous Linux. macOS probable ; Windows non testé (le lien `ai-env` n'y est pas créé).
+- Testé sous Linux et sous Windows (lanceur `ai-env.cmd`, ajout au PATH à faire soi-même). macOS probable.
+- Copilot CLI lit aussi les hooks de `.claude/settings.json` et les exécute sous PowerShell sous Windows : les commandes d'ai-env finissent donc par `; exit 0`, valable dans les deux shells, et `.github/hooks/ai-env.json` a une variante `powershell`. Un hook `preToolUse` qui échoue refuserait l'outil.
 - Les hooks apportés par les plugins ne sont pas comptés par `doctor`.
 - Claude Code n'applique les permissions de `.claude/settings.json` qu'après avoir accepté une fois la confiance du dossier (session interactive) : avant, les commandes autorisées par ai-env sont redemandées.
 - Gemini CLI a été remplacé par Antigravity CLI en juin 2026 (d'après sa documentation) : ai-env vise encore Gemini CLI.

@@ -78,8 +78,12 @@ LOCAL = ".ai/local"
 ETAT_LOCAL = ".ai/local/etat.json"
 ANCIEN_ETAT = ".workflow/environnement.json"
 RAPPELS = ".ai/local/rappels"   # un fichier par session déjà rappelée
-HOOK_STOP = "ai-env hook stop"
-HOOK_PRETOOL = "ai-env hook pretool"
+# « ; exit 0 » : Copilot CLI lit aussi .claude/settings.json et refuse l'outil si un hook preToolUse échoue
+# (ai-env absent du PATH). La forme est valable sous sh comme sous PowerShell ; ai-env refuse par son JSON, pas son code.
+HOOK_STOP = "ai-env hook stop; exit 0"
+HOOK_PRETOOL = "ai-env hook pretool; exit 0"
+ANCIENS_HOOK_STOP = ("ai-env hook stop",)
+ANCIENS_HOOK_PRETOOL = ("ai-env hook pretool",)
 MARQUE_PRECOMMIT = "# ai-env : vérification de la mémoire avant chaque commit"
 OUTILS_EDITION = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
@@ -962,16 +966,18 @@ def generer_contexte(ctx, cfg):
                 ctx.ecrire_json(".claude/settings.json", reglages, "retirer le rappel de fin de session (stop_reminder: off)")
         else:
             reglages = ctx.lire_json(".claude/settings.json") if not ctx.essai else reglages
+            retirer_hook(reglages, "Stop", ANCIENS_HOOK_STOP)
             fusionner(reglages, {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": HOOK_STOP}]}]}})
             ctx.ecrire_json(".claude/settings.json", reglages,
                             f"installer le rappel de fin de session (hook Stop, mode {mode} : voir stop_reminder dans {CONFIG})")
         reglages = ctx.lire_json(".claude/settings.json") if not ctx.essai else reglages
         if option_oui_non(cfg, "proteger_memoire"):
+            retirer_hook(reglages, "PreToolUse", ANCIENS_HOOK_PRETOOL)
             fusionner(reglages, {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
                                                            "hooks": [{"type": "command", "command": HOOK_PRETOOL}]}]}})
             ctx.ecrire_json(".claude/settings.json", reglages,
                             "protéger .ai/memory et .ai/inbox des modifications directes de Claude (hook PreToolUse)")
-        elif retirer_hook(reglages, "PreToolUse", HOOK_PRETOOL):
+        elif retirer_hook(reglages, "PreToolUse", (HOOK_PRETOOL,) + ANCIENS_HOOK_PRETOOL):
             ctx.ecrire_json(".claude/settings.json", reglages, "retirer la protection de la mémoire (protect_memory: false)")
     hooks_autres_assistants(ctx, cfg)
     installer_precommit(ctx, cfg)
@@ -1168,7 +1174,9 @@ def raccourci_commande(ctx):
     cible = dossier_local_bin() / "ai-env"
     if not chemin:
         if plateforme() == "windows":
-            ctx.dire(f"\n  ! « ai-env » n'est pas une commande connue : ajoutez {ICI} au PATH.")
+            ctx.dire(f"\n  ! « ai-env » n'est pas une commande connue : ajoutez {ICI} au PATH (ai-env.cmd s'y trouve).\n"
+                     f"    PowerShell, puis rouvrir le terminal et l'assistant :\n"
+                     f"      [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';{ICI}', 'User')")
             return
         if not ctx.demander_oui(f"\nCréer la commande ai-env ({cible} → {ICI / 'ai-env'}) ?", True):
             return
@@ -1822,9 +1830,10 @@ def option_oui_non(cfg, cle, defaut=True):
     raise Erreur(f"{CONFIG} : {CONFIG_EN.get(cle, cle)} vaut {v!r} ; valeurs possibles : true, false")
 
 
-def retirer_hook(reglages, evenement, commande):
+def retirer_hook(reglages, evenement, commandes):
+    commandes = {commandes} if isinstance(commandes, str) else set(commandes)
     groupes = (reglages.get("hooks") or {}).get(evenement) or []
-    restants = [g for g in groupes if not any(h.get("command") == commande for h in g.get("hooks", []))]
+    restants = [g for g in groupes if not any(h.get("command") in commandes for h in g.get("hooks", []))]
     if len(restants) == len(groupes):
         return False
     if restants:
@@ -1837,7 +1846,7 @@ def retirer_hook(reglages, evenement, commande):
 
 
 def retirer_hook_stop(reglages):
-    return retirer_hook(reglages, "Stop", HOOK_STOP)
+    return retirer_hook(reglages, "Stop", (HOOK_STOP,) + ANCIENS_HOOK_STOP)
 
 
 def activite_session(transcript):
@@ -2051,6 +2060,16 @@ def commande_hook(action, fmt):
     return f"command -v ai-env >/dev/null 2>&1 && ai-env hook {action} --format {fmt}{repli}"
 
 
+def commande_hook_powershell(action, fmt):
+    """Même garantie sous PowerShell (Copilot CLI sous Windows ignore le champ bash)."""
+    return f"if (Get-Command ai-env -ErrorAction SilentlyContinue) {{ ai-env hook {action} --format {fmt} }}; exit 0"
+
+
+def hook_copilot(action, delai):
+    return {"type": "command", "bash": commande_hook(action, "copilot"),
+            "powershell": commande_hook_powershell(action, "copilot"), "cwd": ".", "timeoutSec": delai}
+
+
 def est_notre_hook(h):
     texte = " ".join(str(h.get(k, "")) for k in ("command", "bash", "powershell"))
     return "ai-env hook" in texte
@@ -2083,9 +2102,9 @@ def hooks_autres_assistants(ctx, cfg):
         rel = ".github/hooks/ai-env.json"
         hooks = {}
         if proteger:
-            hooks["preToolUse"] = [{"type": "command", "bash": commande_hook("pretool", "copilot"), "timeoutSec": 10}]
+            hooks["preToolUse"] = [hook_copilot("pretool", 10)]
         if rappel_ok:
-            hooks["agentStop"] = [{"type": "command", "bash": commande_hook("stop", "copilot"), "timeoutSec": 15}]
+            hooks["agentStop"] = [hook_copilot("stop", 15)]
         if hooks:
             ctx.ecrire_json(rel, {"version": 1, "hooks": hooks}, f"hooks de GitHub Copilot CLI dans {rel}")
         elif ctx.chemin(rel).exists():
@@ -2148,9 +2167,14 @@ def chemin_hooks_git(ctx):
 
 
 def texte_precommit():
+    """Seul le code 1 (mémoire invalide) refuse le commit : un interpréteur absent ou en panne le laisse passer.
+    L'interpréteur qui a installé le hook est appelé directement (python3 n'existe pas toujours, sous Windows)."""
+    py, script = shlex.quote(Path(sys.executable).as_posix()), shlex.quote((ICI / "ai-env").as_posix())
     return (f"#!/bin/sh\n{MARQUE_PRECOMMIT} (installé par ai-env init ; « git commit --no-verify » pour passer outre)\n"
-            f"if command -v ai-env >/dev/null 2>&1; then exec ai-env hook pre-commit; fi\n"
-            f"if [ -f {shlex.quote(str(ICI / 'ai-env'))} ]; then exec python3 {shlex.quote(str(ICI / 'ai-env'))} hook pre-commit; fi\n"
+            f"if [ -f {script} ] && [ -f {py} ]; then {py} {script} hook pre-commit\n"
+            f"elif command -v ai-env >/dev/null 2>&1; then ai-env hook pre-commit\n"
+            f"else exit 0; fi\n"
+            f"[ $? -eq 1 ] && exit 1\n"
             f"exit 0\n")
 
 
@@ -2176,7 +2200,8 @@ def installer_precommit(ctx, cfg):
     ctx.action("installer la vérification de la mémoire avant chaque commit (hook Git pre-commit, sur cette machine)")
     if not ctx.essai:
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(texte_precommit(), encoding="utf-8")
+        with open(f, "w", encoding="utf-8", newline="\n") as sortie:   # sh refuse les fins de ligne CRLF
+            sortie.write(texte_precommit())
         f.chmod(0o755)
 
 
@@ -2255,7 +2280,7 @@ def hooks_de(fichier):
     for evt, groupes in (d.get("hooks") or {}).items():
         for g in groupes:
             # la protection de la mémoire d'ai-env refuse, elle ne réécrit pas les commandes
-            if all(h.get("command") in (HOOK_PRETOOL,) for h in g.get("hooks", [])) and g.get("hooks"):
+            if all(h.get("command") in (HOOK_PRETOOL,) + ANCIENS_HOOK_PRETOOL for h in g.get("hooks", [])) and g.get("hooks"):
                 res.setdefault(evt, []).append("protection ai-env")
                 continue
             res.setdefault(evt, []).append(g.get("matcher", "*") or "*")
@@ -2512,6 +2537,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Sous Windows, une sortie redirigée est en cp1252 : « ✓ » y plantait. Les hooks reçoivent et rendent de l'UTF-8.
+    for flux in (sys.stdin, sys.stdout, sys.stderr):
+        if flux and hasattr(flux, "reconfigure") and (flux.encoding or "").lower().replace("-", "") != "utf8":
+            flux.reconfigure(encoding="utf-8", errors="replace" if flux is sys.stdin else "strict")
     argv = sys.argv[1:]
     action_hook = argv[argv.index("hook") + 1] if "hook" in argv and argv.index("hook") + 1 < len(argv) else None
     if action_hook in ("stop", "pretool"):
