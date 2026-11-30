@@ -1,0 +1,2542 @@
+#!/usr/bin/env python3
+"""ai-env : prépare un projet pour plusieurs assistants IA et leur donne une mémoire commune versionnée dans Git.
+
+Python 3 sans dépendance. Lancé dans le terminal : ne consomme aucun token.
+Relançable sans risque : chaque étape vérifie ce qui existe déjà.
+
+  ai-env init                          questions puis création de .ai/, instructions et modules
+  ai-env doctor                        bilan complet (code 1 si alerte)
+  ai-env status                        résumé court
+  ai-env update                        met à jour ai-env puis régénère instructions et index
+  ai-env module list | install <nom>   catalogue des modules
+  ai-env context generate              régénère AGENTS.md (bloc), fichiers des assistants et index
+  ai-env memory search "<mots>"        cherche dans la mémoire (refus compris)
+  ai-env memory propose                propose une connaissance
+  ai-env memory review                 relecture humaine des propositions
+  ai-env memory archive <id>           archive une connaissance
+  ai-env sync                          commit de la mémoire, récupération, envoi après confirmation
+  ai-env hook stop                     (appelé par Claude Code) rappel de fin de session
+
+Options communes : --dir DIR, --yes (réponses par défaut), --dry-run (ne change rien), --catalog DIR.
+"""
+import argparse
+import hashlib
+import datetime
+import getpass
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+
+VERSION = "0.1.0"
+ICI = Path(__file__).resolve().parent
+PROFILS = ["minimal", "solo", "team"]
+
+# Noms techniques (fichiers, config.yaml, catalogue, options) : en anglais. Les anciens noms français sont encore lus.
+# Le code garde ses noms internes ; la traduction se fait à la lecture et à l'écriture.
+CHAMPS_EN = {"titre": "title", "categorie": "category", "statut": "status", "verifie": "verified",
+             "fichiers": "files", "remplace": "replaces", "raison_refus": "rejection_reason"}
+STATUTS_EN = {"actif": "active", "perime": "superseded", "archive": "archived"}
+CONFIG_EN = {"projet": "project", "profil": "profile", "rappel_memoire": "stop_reminder",
+             "proteger_memoire": "protect_memory", "verifier_commit": "check_commit"}
+INDEX_EN = {"max_lignes": "max_lines"}
+VALIDATION_EN = {"humain": "human"}
+RAPPEL_EN = {"bloquer": "block", "non": "off"}
+MODULE_EN = {"nom": "name", "ordre": "order", "profils": "profiles", "conflits": "conflicts", "detecter": "detect",
+             "installer": "install", "aide_installation": "install_help", "configurer": "configure",
+             "retirer": "uninstall", "telemetrie": "telemetry", "reglages": "settings", "demander": "ask",
+             "portee_globale": "global_scope", "apres": "after"}
+
+
+def inverse(d):
+    return {v: k for k, v in d.items()}
+
+
+def vers_interne(d, table):
+    """Clés anglaises (ou anciennes clés françaises) → noms internes."""
+    inv = inverse(table)
+    return {inv.get(k, k): v for k, v in d.items()}
+DEBUT, FIN = "<!-- ai-env:debut -->", "<!-- ai-env:fin -->"
+ANCIEN_DEBUT, ANCIEN_FIN = "<!-- flow-setup:debut -->", "<!-- flow-setup:fin -->"
+SEUIL_INSTRUCTIONS = 200   # lignes chargées à chaque session au-delà desquelles on alerte
+MAX_CORPS = 40             # lignes de corps d'une connaissance
+ATTENTE_MAX = 14           # jours d'attente d'une proposition avant alerte
+
+CONFIG = ".ai/config.yaml"
+MEM = ".ai/memory"
+INDEX = ".ai/memory/index.md"
+PROP = ".ai/inbox/proposed"
+REJ = ".ai/inbox/rejected"
+AGENTS_DIR = ".ai/agents"
+INTEG = ".ai/integrations"
+LOCAL = ".ai/local"
+ETAT_LOCAL = ".ai/local/etat.json"
+ANCIEN_ETAT = ".workflow/environnement.json"
+RAPPELS = ".ai/local/rappels"   # un fichier par session déjà rappelée
+HOOK_STOP = "ai-env hook stop"
+HOOK_PRETOOL = "ai-env hook pretool"
+MARQUE_PRECOMMIT = "# ai-env : vérification de la mémoire avant chaque commit"
+OUTILS_EDITION = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+
+CATEGORIES = {"architecture": "arc", "decisions": "dec", "operations": "ope", "experiences": "exp"}
+TITRES_CAT = {"architecture": "Architecture", "decisions": "Décisions", "operations": "Opérations", "experiences": "Expériences"}
+STATUTS = ("actif", "perime", "archive")
+CHAMPS = ["id", "titre", "categorie", "statut", "date", "verifie", "agent", "source", "fichiers", "tags", "remplace", "raison_refus"]
+
+# Assistants pris en charge : où chacun lit ses instructions.
+AGENTS = {
+    "claude-code": {"nom": "Claude Code", "fichier": "CLAUDE.md", "mode": "import"},
+    "codex": {"nom": "Codex", "fichier": None, "mode": "natif"},          # lit AGENTS.md tout seul
+    "cursor": {"nom": "Cursor", "fichier": ".cursor/rules/ai-env.mdc", "mode": "mdc"},
+    "copilot": {"nom": "GitHub Copilot", "fichier": ".github/copilot-instructions.md", "mode": "bloc"},
+    "gemini": {"nom": "Gemini CLI", "fichier": "GEMINI.md", "mode": "bloc"},
+}
+
+SECRETS = [
+    ("affectation de secret", r"(?i)\b(api[_-]?key|token|secret|password|passwd|mot de passe|pwd)\b\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
+    ("jeton GitHub", r"\b(ghp|gho|ghs|ghu)_[A-Za-z0-9]{20,}|\bgithub_pat_\w{20,}"),
+    ("clé d'API", r"\bsk-[A-Za-z0-9_-]{20,}"),
+    ("clé AWS", r"\bAKIA[0-9A-Z]{16}\b"),
+    ("clé privée", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    ("jeton Slack", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    ("jeton JWT", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."),
+]
+MOTS_VIDES = set("le la les un une des du de d l et ou en pour par sur avec dans est sont pas qui que ne se ce au aux "
+                 "the a an of to in on for and or is are be with not".split())
+
+
+class Erreur(Exception):
+    """Erreur expliquée à l'utilisateur, sans trace Python."""
+
+
+# --- YAML simple : clé: valeur, un niveau d'imbrication, listes entre crochets ---------------
+def _sans_commentaire(ligne):
+    guillemet = None
+    for i, c in enumerate(ligne):
+        if guillemet:
+            if c == guillemet:
+                guillemet = None
+        elif c in "\"'":
+            guillemet = c
+        elif c == "#" and (i == 0 or ligne[i - 1] in " \t"):
+            return ligne[:i].rstrip()
+    return ligne.rstrip()
+
+
+def _decouper(s):
+    parts, cour, guillemet = [], "", None
+    for c in s:
+        if guillemet:
+            cour += c
+            if c == guillemet:
+                guillemet = None
+        elif c in "\"'":
+            guillemet = c
+            cour += c
+        elif c == ",":
+            parts.append(cour)
+            cour = ""
+        else:
+            cour += c
+    parts.append(cour)
+    return [p for p in (x.strip() for x in parts) if p]
+
+
+def _scalaire(t, ou):
+    t = t.strip()
+    if len(t) >= 2 and t[0] == t[-1] == '"':
+        try:
+            return json.loads(t)
+        except json.JSONDecodeError:
+            raise Erreur(f"{ou} : texte entre guillemets invalide : {t}")
+    if len(t) >= 2 and t[0] == t[-1] == "'":
+        return t[1:-1]
+    if t in ("true", "false"):
+        return t == "true"
+    if t in ("null", "~"):
+        return None
+    if re.fullmatch(r"-?\d+", t):
+        return int(t)
+    if t[:1] in "-&*!|>{[" or any(c in t for c in "{}[]"):
+        raise Erreur(f"{ou} : syntaxe YAML non prise en charge : {t}")
+    return t
+
+
+def _valeur(txt, ou):
+    t = txt.strip()
+    if t.startswith("["):
+        if not t.endswith("]"):
+            raise Erreur(f"{ou} : liste non fermée")
+        return [_scalaire(x, ou) for x in _decouper(t[1:-1])]
+    return _scalaire(t, ou)
+
+
+def lire_yaml(texte, nom):
+    res, parent = {}, None
+    for n, ligne in enumerate(texte.splitlines(), 1):
+        brut = _sans_commentaire(ligne)
+        if not brut.strip():
+            continue
+        ou = f"{nom}, ligne {n}"
+        if "\t" in brut[: len(brut) - len(brut.lstrip())]:
+            raise Erreur(f"{ou} : tabulation interdite, indenter avec des espaces")
+        retrait = len(brut) - len(brut.lstrip(" "))
+        m = re.fullmatch(r"([A-Za-z_][\w-]*)\s*:(.*)", brut.strip())
+        if not m:
+            raise Erreur(f"{ou} : attendu « clé: valeur » (format YAML simple, voir docs/ai-env.md)")
+        cle, val = m.group(1), m.group(2)
+        if retrait == 0:
+            if val.strip() == "":
+                res[cle], parent = {}, cle
+            else:
+                res[cle], parent = _valeur(val, ou), None
+        else:
+            if parent is None:
+                raise Erreur(f"{ou} : indentation inattendue")
+            if val.strip() == "":
+                raise Erreur(f"{ou} : un seul niveau d'imbrication est pris en charge")
+            res[parent][cle] = _valeur(val, ou)
+    return res
+
+
+def yaml_valeur(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(yaml_valeur(x) for x in v) + "]"
+    s = "" if v is None else str(v)
+    if (s == "" or s[0] in "\"'-&*!|>[{" or re.search(r"[\[\]{},]|: | #|:$|^\s|\s$", s)
+            or s in ("true", "false", "null", "~") or re.fullmatch(r"-?\d+", s)):
+        return json.dumps(s, ensure_ascii=False)
+    return s
+
+
+def maj_cle_yaml(texte, cle, valeur):
+    """Remplace la ligne « cle: ... » de premier niveau, ou l'ajoute ; le reste du fichier est gardé."""
+    ligne = f"{cle}: {yaml_valeur(valeur)}"
+    lignes = texte.splitlines()
+    for i, l in enumerate(lignes):
+        if re.match(rf"{re.escape(cle)}\s*:", l):
+            commentaire = l[len(_sans_commentaire(l)):]   # espaces et « # … » gardés
+            lignes[i] = ligne + commentaire
+            return "\n".join(lignes) + "\n"
+    return texte.rstrip("\n") + "\n" + ligne + "\n"
+
+
+# --- outils texte ------------------------------------------------------------------------------
+def sans_accents(t):
+    return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
+
+
+def normaliser(t):
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", sans_accents(str(t)).lower()).split())
+
+
+def mots(t):
+    """Mots significatifs, au singulier (zones → zone) pour que les variantes se reconnaissent."""
+    res = set()
+    for m in normaliser(t).split():
+        if len(m) > 2 and m not in MOTS_VIDES:
+            res.add(m[:-1] if len(m) > 3 and m.endswith(("s", "x")) else m)
+    return res
+
+
+def ressemblance(a, b):
+    """(indice de Jaccard, nombre de mots significatifs communs, part du plus court titre couverte)."""
+    ma, mb = mots(a), mots(b)
+    if not ma or not mb:
+        return 0.0, 0, 0.0
+    commun = len(ma & mb)
+    return commun / len(ma | mb), commun, commun / min(len(ma), len(mb))
+
+
+def tres_proche(a, b):
+    j, _, _ = ressemblance(a, b)
+    return normaliser(a) == normaliser(b) or j >= 0.6
+
+
+def assez_proche(a, b):
+    _, commun, part = ressemblance(a, b)
+    return commun >= 2 and part >= 0.5
+
+
+def slug(titre, longueur=40):
+    s = re.sub(r"[^a-z0-9]+", "-", sans_accents(titre).lower()).strip("-")
+    if len(s) > longueur:
+        s = s[:longueur].rsplit("-", 1)[0]
+    return s or "sans-titre"
+
+
+def motifs_secrets(cfg):
+    """Motifs intégrés + motifs du projet (config.yaml, clé « secrets », expressions régulières)."""
+    motifs = list(SECRETS)
+    extra = cfg.get("secrets") or []
+    for m in extra if isinstance(extra, list) else [extra]:
+        try:
+            re.compile(str(m))
+        except re.error as e:
+            raise Erreur(f"{CONFIG} : motif de secret invalide {m!r} ({e})")
+        motifs.append((f"motif du projet {m}", str(m)))
+    return motifs
+
+
+def chercher_secret(texte, motifs=SECRETS):
+    for nom, motif in motifs:
+        if re.search(motif, texte or ""):
+            return nom
+    return None
+
+
+def a_du_contenu(p):
+    """Vrai si le fichier contient autre chose que des titres, des commentaires et des lignes vides."""
+    try:
+        texte = Path(p).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    texte = re.sub(r"<!--.*?-->", "", texte, flags=re.S)
+    return any(l.strip() and not l.lstrip().startswith("#") for l in texte.splitlines())
+
+
+def aujourdhui():
+    return datetime.date.today().isoformat()
+
+
+def plateforme():
+    if sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform == "darwin":
+        return "mac"
+    return "linux"
+
+
+def dossier_local_bin():
+    return Path.home() / ".local" / "bin"
+
+
+def env_etendu():
+    """Les installeurs (rtk, CodeGraph) posent leur programme dans ~/.local/bin, souvent absent du PATH."""
+    env = dict(os.environ)
+    env["PATH"] = str(dossier_local_bin()) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def localiser(prog):
+    """(chemin, dans_le_PATH) : cherche dans le PATH, puis dans ~/.local/bin."""
+    p = shutil.which(prog)
+    if p:
+        return p, True
+    p = shutil.which(prog, path=str(dossier_local_bin()))
+    return (p, False) if p else (None, False)
+
+
+def present(commande):
+    """Vrai si la commande de détection réussit (outil installé)."""
+    if not commande:
+        return True
+    if not localiser(shlex.split(commande)[0])[0]:
+        return False
+    try:
+        return subprocess.run(commande, shell=True, capture_output=True, timeout=20, env=env_etendu(),
+                              stdin=subprocess.DEVNULL).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def fusionner(base, ajout):
+    """Fusion récursive : les listes sont unies sans doublon, les valeurs existantes sont gardées."""
+    for cle, val in ajout.items():
+        if isinstance(val, dict):
+            base[cle] = fusionner(base.get(cle, {}) if isinstance(base.get(cle), dict) else {}, val)
+        elif isinstance(val, list):
+            liste = base.get(cle, []) if isinstance(base.get(cle), list) else []
+            base[cle] = liste + [v for v in val if v not in liste]
+        elif cle not in base:
+            base[cle] = val
+    return base
+
+
+def remplacer(valeur, valeurs):
+    if isinstance(valeur, str):
+        for k, v in valeurs.items():
+            valeur = valeur.replace("{" + k + "}", v)
+        return valeur
+    if isinstance(valeur, list):
+        return [remplacer(v, valeurs) for v in valeur]
+    if isinstance(valeur, dict):
+        return {k: remplacer(v, valeurs) for k, v in valeur.items()}
+    return valeur
+
+
+def remplacer_bloc(texte, bloc, debut=DEBUT, fin=FIN, en_tete=False):
+    """Remplace le bloc balisé sur place, ou l'ajoute (à la fin, ou en tête)."""
+    if debut in texte and fin in texte:
+        avant, reste = texte.split(debut, 1)
+        apres = reste.split(fin, 1)[1]
+        return avant + bloc + (apres[1:] if apres.startswith("\n") else apres)
+    if en_tete:
+        return bloc + ("\n" + texte if texte else "")
+    return texte + ("\n" if texte and not texte.endswith("\n\n") else "") + bloc
+
+
+def retirer_bloc(texte, debut, fin):
+    if debut not in texte or fin not in texte:
+        return texte
+    avant, reste = texte.split(debut, 1)
+    apres = reste.split(fin, 1)[1].lstrip("\n")
+    avant = avant.rstrip("\n")
+    if avant and apres:
+        return avant + "\n\n" + apres
+    return (avant + "\n" if avant else "") + apres
+
+
+# --- contexte d'exécution ----------------------------------------------------------------------
+class Contexte:
+    def __init__(self, args, questions=False):
+        self.dossier = Path(args.dossier).resolve()
+        self.oui = args.oui
+        self.essai = args.essai
+        self.tty = sys.stdin.isatty()
+        if questions and not self.oui and not self.tty:
+            raise Erreur("Pas de terminal pour poser les questions : relancer avec --yes (réponses par défaut) ou --dry-run.")
+        self.echecs = []
+        self.catalogue = charger_catalogue(Path(args.catalogue) if args.catalogue else ICI / "catalog")
+
+    # affichage et questions
+    def dire(self, texte):
+        print(texte)
+
+    def action(self, texte):
+        print(("  [essai] " if self.essai else "  ✓ ") + texte)
+
+    def demander_oui(self, question, defaut):
+        if self.oui or not self.tty:
+            return defaut
+        choix = "[O/n]" if defaut else "[o/N]"
+        rep = input(f"{question} {choix} ").strip().lower()
+        return defaut if not rep else rep in ("o", "oui", "y", "yes")
+
+    def demander_valeur(self, question, secret=False, defaut=None):
+        if self.oui or not self.tty:
+            return defaut
+        texte = f"{question}{f' [{defaut}]' if defaut else ''} : "
+        rep = getpass.getpass(texte) if secret else input(texte)
+        return rep.strip() or defaut
+
+    # fichiers
+    def chemin(self, rel):
+        return self.dossier / rel
+
+    def rel(self, p):
+        try:
+            return str(Path(p).relative_to(self.dossier))
+        except ValueError:
+            return str(p)
+
+    def ecrire(self, rel, contenu, decrire):
+        p = self.chemin(rel)
+        if p.exists() and p.read_text(encoding="utf-8") == contenu:
+            return False
+        if decrire:
+            self.action(decrire)
+        if not self.essai:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(contenu, encoding="utf-8")
+        return True
+
+    def supprimer(self, rel):
+        if not self.essai:
+            self.chemin(rel).unlink(missing_ok=True)
+
+    def creer_dossier(self, rel):
+        p = self.chemin(rel)
+        if p.is_dir():
+            return False
+        if not self.essai:
+            p.mkdir(parents=True, exist_ok=True)
+        return True
+
+    def lire(self, rel):
+        p = self.chemin(rel)
+        return p.read_text(encoding="utf-8") if p.exists() else ""
+
+    def lire_json(self, rel):
+        p = self.chemin(rel)
+        if not p.exists():
+            return {}
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            raise Erreur(f"{rel} n'est pas un JSON valide ({e}). Corrigez-le avant de relancer.")
+
+    def ecrire_json(self, rel, donnees, decrire):
+        return self.ecrire(rel, json.dumps(donnees, indent=2, ensure_ascii=False) + "\n", decrire)
+
+    # commandes
+    def executer(self, commande, decrire=None):
+        texte = decrire or f"exécuter : {commande}"
+        if self.essai:
+            self.action(texte)
+            return True
+        # stdin fermé : les outils qui posent leurs propres questions prennent leur réponse par défaut
+        sys.stdout.flush()   # nos messages avant ceux de l'outil
+        r = subprocess.run(commande, shell=True, cwd=self.dossier, env=env_etendu(), stdin=subprocess.DEVNULL)
+        if r.returncode != 0:
+            print(f"  ✗ {texte}\n    ! la commande a échoué (code {r.returncode})")
+            self.echecs.append(commande)
+            return False
+        self.action(texte)
+        return True
+
+    def git(self, *args, verifier=False):
+        r = subprocess.run(["git", "-C", str(self.dossier), *args], capture_output=True, text=True)
+        if verifier and r.returncode != 0:
+            raise Erreur(f"git {' '.join(args)} : {r.stderr.strip() or r.stdout.strip()}")
+        return r
+
+    def est_depot_git(self):
+        return shutil.which("git") and self.git("rev-parse", "--is-inside-work-tree").returncode == 0
+
+    # configuration du projet
+    def config(self):
+        texte = self.lire(CONFIG)
+        cfg = config_interne(lire_yaml(texte, CONFIG) if texte else {})
+        cfg.setdefault("agents", [])
+        cfg.setdefault("modules", [])
+        cfg.setdefault("validation", {})
+        cfg.setdefault("index", {})
+        return cfg
+
+    def maj_config(self, cle, valeur):
+        texte = self.lire(CONFIG)
+        if not texte:
+            return
+        nom = CONFIG_EN.get(cle, cle)
+        self.ecrire(CONFIG, maj_cle_yaml(migrer_config_texte(texte), nom, valeur), f"{nom} dans {CONFIG}")
+
+
+def config_interne(brut):
+    cfg = vers_interne(brut, CONFIG_EN)
+    if isinstance(cfg.get("validation"), dict):
+        cfg["validation"] = {k: inverse(VALIDATION_EN).get(v, v) for k, v in cfg["validation"].items()}
+    if isinstance(cfg.get("index"), dict):
+        cfg["index"] = vers_interne(cfg["index"], INDEX_EN)
+    if isinstance(cfg.get("rappel_memoire"), str):
+        cfg["rappel_memoire"] = inverse(RAPPEL_EN).get(cfg["rappel_memoire"].lower(), cfg["rappel_memoire"])
+    if cfg.get("profil") == "equipe":
+        cfg["profil"] = "team"
+    return cfg
+
+
+def migrer_config_texte(texte):
+    """Anciens noms français de config.yaml → noms anglais, ligne par ligne (commentaires gardés)."""
+    lignes, section = [], None
+    for l in texte.splitlines():
+        m = re.match(r"^(\s*)([A-Za-z_][\w-]*)(\s*:)(.*)$", l)
+        if not m:
+            lignes.append(l)
+            continue
+        retrait, cle, deux_points, reste = m.groups()
+        if not retrait:
+            section = cle if not reste.strip() or reste.strip().startswith("#") else None
+            nouvelle = CONFIG_EN.get(cle, cle)
+            if nouvelle == "stop_reminder":
+                reste = re.sub(r"^(\s*)(bloquer|non)\b", lambda x: x.group(1) + RAPPEL_EN[x.group(2)], reste)
+            if nouvelle == "profile":
+                reste = re.sub(r"^(\s*)equipe\b", r"\1team", reste)
+        else:
+            nouvelle = INDEX_EN.get(cle, cle) if section == "index" else cle
+            if section == "validation":
+                reste = re.sub(r"^(\s*)humain\b", r"\1human", reste)
+        lignes.append(retrait + nouvelle + deux_points + reste)
+    return "\n".join(lignes) + ("\n" if texte.endswith("\n") else "")
+
+
+def module_interne(o):
+    """Fiche du catalogue (noms anglais, ou anciens noms français) → noms internes."""
+    o = vers_interne(o, MODULE_EN)
+    if isinstance(o.get("mcp"), dict):
+        m = vers_interne(o["mcp"], {"nom": "name", "portee": "scope"})
+        m["portee"] = {"project": "projet"}.get(m.get("portee", "projet"), m.get("portee", "projet"))
+        o["mcp"] = m
+    if isinstance(o.get("plugin"), dict):
+        o["plugin"] = vers_interne(o["plugin"], {"nom": "name"})
+    if isinstance(o.get("telemetrie"), dict):
+        o["telemetrie"] = vers_interne(o["telemetrie"], {"desactiver": "disable"})
+    if isinstance(o.get("demander"), list):
+        o["demander"] = [vers_interne(d, {"cle": "key"}) for d in o["demander"]]
+    o["profils"] = ["team" if x == "equipe" else x for x in o.get("profils", [])]
+    return o
+
+
+def charger_catalogue(dossier):
+    outils = {}
+    for f in sorted(dossier.glob("*.json")):
+        try:
+            o = module_interne(json.loads(f.read_text(encoding="utf-8")))
+        except json.JSONDecodeError as e:
+            raise Erreur(f"Catalogue : {f.name} invalide ({e})")
+        manque = [MODULE_EN.get(c, c) for c in ("id", "nom", "description", "type", "question") if c not in o]
+        if manque:
+            raise Erreur(f"Catalogue : {f.name} sans champ {', '.join(manque)}")
+        outils[o["id"]] = o
+    return dict(sorted(outils.items(), key=lambda kv: (kv[1].get("ordre", 50), kv[0])))
+
+
+# --- état des modules : versionné (.ai/integrations) et propre à la machine (.ai/local) ----------
+def lire_etat_local(ctx):
+    e = ctx.lire_json(ETAT_LOCAL)
+    e.setdefault("configure", {})
+    return e
+
+
+def ecrire_etat_local(ctx, etat):
+    etat["version_ai_env"] = VERSION
+    ctx.ecrire_json(ETAT_LOCAL, etat, None)
+
+
+def lire_integration(ctx, oid):
+    d = ctx.lire_json(f"{INTEG}/{oid}.json")
+    if "values" in d:
+        d["valeurs"] = d.pop("values")
+    return d
+
+
+def ecrire_integration(ctx, oid, valeurs):
+    ancien = lire_integration(ctx, oid)
+    donnees = {"id": oid, "date": ancien.get("date") or aujourdhui(), "values": valeurs}
+    ctx.ecrire_json(f"{INTEG}/{oid}.json", donnees, f"enregistrer le module dans {INTEG}/{oid}.json")
+
+
+# --- connaissances -------------------------------------------------------------------------------
+def lire_connaissance(p):
+    t = Path(p).read_text(encoding="utf-8")
+    if not t.startswith("---\n"):
+        raise Erreur(f"{p} : en-tête « --- » manquant")
+    fin = t.find("\n---", 3)
+    if fin < 0:
+        raise Erreur(f"{p} : en-tête non fermé par « --- »")
+    c = vers_interne(lire_yaml(t[4:fin], Path(p).name), CHAMPS_EN)
+    if c.get("statut") is not None:
+        c["statut"] = inverse(STATUTS_EN).get(str(c["statut"]), str(c["statut"]))
+    if isinstance(c.get("tags"), str):
+        c["tags"] = [c["tags"]]
+    reste = t[fin + 4:]
+    c["corps"] = reste.split("\n", 1)[1] if "\n" in reste else ""
+    if isinstance(c.get("fichiers"), str):
+        c["fichiers"] = [c["fichiers"]]
+    for k in ("id", "titre", "categorie", "statut", "date", "verifie", "source"):
+        if c.get(k) is not None:
+            c[k] = str(c[k])
+    return c
+
+
+def texte_connaissance(c):
+    lignes = ["---"]
+    for k in CHAMPS:
+        if c.get(k) not in (None, "", []):
+            v = STATUTS_EN.get(c[k], c[k]) if k == "statut" else c[k]
+            lignes.append(f"{CHAMPS_EN.get(k, k)}: {yaml_valeur(v)}")
+    lignes.append("---")
+    return "\n".join(lignes) + "\n" + c.get("corps", "").strip("\n") + "\n"
+
+
+def dossiers_memoire(ctx):
+    return {"memoire": [ctx.chemin(MEM) / cat for cat in CATEGORIES], "propose": [ctx.chemin(PROP)], "refuse": [ctx.chemin(REJ)]}
+
+
+def connaissances(ctx, lieux=("memoire", "propose", "refuse"), erreurs=None):
+    res = []
+    d = dossiers_memoire(ctx)
+    for lieu in lieux:
+        for dossier in d[lieu]:
+            if not dossier.is_dir():
+                continue
+            for f in sorted(dossier.glob("*.md")):
+                try:
+                    c = lire_connaissance(f)
+                except Erreur as e:
+                    if erreurs is not None:
+                        erreurs.append(str(e))
+                    continue
+                c["lieu"], c["chemin"] = lieu, f
+                res.append(c)
+    return res
+
+
+def prochain_id(ctx, categorie, deja=()):
+    prefixe = CATEGORIES[categorie]
+    nums = [0]
+    for c in connaissances(ctx):
+        m = re.fullmatch(rf"{prefixe}-(\d+)", c.get("id", ""))
+        if m:
+            nums.append(int(m.group(1)))
+    for i in deja:
+        m = re.fullmatch(rf"{prefixe}-(\d+)", i)
+        if m:
+            nums.append(int(m.group(1)))
+    return f"{prefixe}-{max(nums) + 1:03d}"
+
+
+def lire_tags(texte):
+    """« Devis, ticket » → ["devis", "ticket"] : minuscules, sans doublon, dans l'ordre donné."""
+    return list(dict.fromkeys(t.strip().lower() for t in str(texte or "").split(",") if t.strip()))
+
+
+def meme_tag(a, b):
+    return normaliser(a).replace(" ", "-") == normaliser(b).replace(" ", "-")
+
+
+def doublon_probable(k, c):
+    """Même fait dit autrement : texte très proche, ou mêmes fichiers cités et titres proches."""
+    jc, _, _ = ressemblance(k.get("corps", ""), c.get("corps", ""))
+    if jc >= 0.5 and min(len(mots(k.get("corps", ""))), len(mots(c.get("corps", "")))) >= 4:
+        return True
+    communs = set(k.get("fichiers") or []) & set(c.get("fichiers") or [])
+    return bool(communs) and assez_proche(k.get("titre", ""), c.get("titre", ""))
+
+
+def nom_fichier(c):
+    return f"{c['id']}-{slug(c['titre'])}.md"
+
+
+def controles(ctx, c, ignorer=None, avertissements=None):
+    """Contrôles mécaniques, sans token. Rend la liste des problèmes (vide = acceptable).
+    Les ressemblances partielles avec un refus vont dans « avertissements » : elles imposent une relecture humaine."""
+    pb = []
+    if c.get("categorie") not in CATEGORIES:
+        pb.append(f"catégorie inconnue : {c.get('categorie')!r} (choix : {', '.join(CATEGORIES)})")
+    titre = (c.get("titre") or "").strip()
+    if not titre:
+        pb.append("titre manquant")
+    elif "\n" in titre or len(titre) > 120:
+        pb.append("titre trop long : une ligne de 120 caractères au plus")
+    if not (c.get("source") or "").strip():
+        pb.append("source manquante : d'où vient l'information (fichier, commande, document, discussion) ?")
+    corps = (c.get("corps") or "").strip()
+    if not corps:
+        pb.append("texte manquant")
+    elif len(corps.splitlines()) > MAX_CORPS:
+        pb.append(f"texte trop long ({len(corps.splitlines())} lignes, {MAX_CORPS} au plus) : un fait court par connaissance")
+    motifs = motifs_secrets(ctx.config())
+    for champ in ("titre", "corps", "source"):
+        s = chercher_secret(c.get(champ, ""), motifs)
+        if s:
+            pb.append(f"secret probable dans {champ} ({s}) : rien n'est écrit")
+            break
+    autres = [k for k in connaissances(ctx) if k.get("chemin") != ignorer]
+    for k in autres:
+        if k["lieu"] == "refuse" and titre:
+            message = f"{k.get('id')} déjà refusée ({k.get('raison_refus', 'sans raison')}) : {ctx.rel(k['chemin'])}"
+            if tres_proche(k.get("titre", ""), titre):
+                pb.append(f"ressemble à {message}")
+            elif avertissements is not None and assez_proche(k.get("titre", ""), titre):
+                avertissements.append(f"proche de {message}")
+        elif k.get("statut", "actif") == "actif" and titre and normaliser(k.get("titre", "")) == normaliser(titre):
+            pb.append(f"doublon de {k.get('id')} : {ctx.rel(k['chemin'])}")
+        elif (k.get("statut", "actif") == "actif" and avertissements is not None and titre
+              and k.get("categorie") == c.get("categorie") and doublon_probable(k, c)):
+            avertissements.append(f"doublon probable de {k.get('id')} « {k.get('titre')} » : {ctx.rel(k['chemin'])}")
+    for t in c.get("tags") or []:
+        if not re.fullmatch(r"[\w-]{1,30}", str(t)):
+            pb.append(f"étiquette invalide : {t!r} (lettres, chiffres, - et _ ; 30 caractères au plus)")
+    if c.get("remplace"):
+        cibles = [k for k in autres if k["lieu"] == "memoire" and k.get("id") == c["remplace"]]
+        if not cibles:
+            pb.append(f"remplace : {c['remplace']} introuvable dans la mémoire")
+    return pb
+
+
+def a_revoir(ctx, actives=None):
+    """Connaissances actives dont un fichier cité a disparu ou a changé (commit) depuis leur date ou leur vérification."""
+    actives = actives if actives is not None else [c for c in connaissances(ctx, ("memoire",)) if c.get("statut", "actif") == "actif"]
+    git_ok = ctx.est_depot_git()
+    res = []
+    for c in actives:
+        reference = max(str(c.get("date", "")), str(c.get("verifie") or ""))
+        for f in c.get("fichiers") or []:
+            if not ctx.chemin(f).exists():
+                res.append((c, f"{f} n'existe plus"))
+                break
+            if git_ok:
+                d = derniere_modif_git(ctx, f)
+                if d and d > reference:
+                    res.append((c, f"{f} modifié le {d}, après la connaissance ({reference})"))
+                    break
+    return res
+
+
+def publier(ctx, c):
+    """Range une connaissance acceptée dans .ai/memory/<categorie>/ et périme celle qu'elle remplace."""
+    c = {k: v for k, v in c.items() if k not in ("lieu", "chemin", "raison_refus")}
+    c["statut"] = "actif"
+    rel = f"{MEM}/{c['categorie']}/{nom_fichier(c)}"
+    ctx.ecrire(rel, texte_connaissance(c), f"publier {c['id']} : {rel}")
+    if c.get("remplace"):
+        for k in connaissances(ctx, ("memoire",)):
+            if k.get("id") == c["remplace"] and k.get("statut") == "actif":
+                k["statut"] = "perime"
+                ctx.ecrire(ctx.rel(k["chemin"]), texte_connaissance(k), f"{k['id']} passe en « périmée » (remplacée par {c['id']})")
+    return rel
+
+
+# --- index -----------------------------------------------------------------------------------------
+def texte_index(ctx, cfg):
+    max_lignes = int(cfg.get("index", {}).get("max_lignes", 150) or 150)
+    actives = [c for c in connaissances(ctx, ("memoire",)) if c.get("statut", "actif") == "actif"]
+    par_cat = {cat: sorted([c for c in actives if c.get("categorie") == cat],
+                           key=lambda c: (str(c.get("date", "")), c.get("id", "")), reverse=True) for cat in CATEGORIES}
+    lignes = [
+        "# Mémoire du projet (généré par ai-env, ne pas modifier)",
+        "Lire une connaissance seulement si la tâche en a besoin : .ai/memory/<categorie>/<fichier>.",
+        'Chercher : ai-env memory search "<mots>" ou --tag <étiquette>. Proposer : ai-env memory propose (voir AGENTS.md).',
+    ]
+    non_vides = [cat for cat in CATEGORIES if par_cat[cat]]
+    if not non_vides:
+        lignes += ["", "(mémoire vide pour l'instant)"]
+        return "\n".join(lignes) + "\n"
+    quota = {c: len(par_cat[c]) for c in non_vides}
+
+    def taille():
+        return len(lignes) + sum(2 + quota[c] + (quota[c] < len(par_cat[c])) for c in non_vides)
+
+    # trop long : on retire une entrée à la catégorie qui en montre le plus (les plus anciennes partent d'abord)
+    while taille() > max_lignes and max(quota.values()) > 1:
+        plus = max(non_vides, key=lambda c: quota[c])
+        quota[plus] -= 1
+    for cat in non_vides:
+        lignes += ["", f"## {TITRES_CAT[cat]} ({len(par_cat[cat])})"]
+        for c in par_cat[cat][:quota[cat]]:
+            tags = f" #{' #'.join(c['tags'])}" if c.get("tags") else ""
+            lignes.append(f"- {c['id']} {c['titre']}{tags} — {cat}/{c['chemin'].name}")
+        reste = len(par_cat[cat]) - quota[cat]
+        if reste:
+            lignes.append(f"- … et {reste} plus anciennes : ai-env memory search \"<mots>\"")
+    return "\n".join(lignes) + "\n"
+
+
+def ecrire_index(ctx, cfg):
+    return ctx.ecrire(INDEX, texte_index(ctx, cfg), f"mettre à jour {INDEX}")
+
+
+# --- arborescence, instructions et fichiers des assistants ---------------------------------------
+def modele(nom):
+    return (ICI / "templates" / nom).read_text(encoding="utf-8")
+
+
+def commande_tests(d):
+    pj = d / "package.json"
+    if pj.exists():
+        try:
+            test = (json.loads(pj.read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
+            if test and "no test specified" not in test:
+                return "npm test"
+        except (json.JSONDecodeError, OSError):
+            pass
+    if (d / "go.mod").exists():
+        return "go test ./..."
+    if (d / "Cargo.toml").exists():
+        return "cargo test"
+    py = any((d / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))
+    if py or any(d.glob("test_*.py")) or any(d.glob("tests/test_*.py")) or any(d.glob("*/test_*.py")):
+        return "python3 -m pytest -q"
+    return None
+
+
+def creer_makefile(ctx):
+    if ctx.chemin("Makefile").exists():
+        return
+    cmd = commande_tests(ctx.dossier)
+    test = cmd or '@echo "make test : non configuré pour ce projet" && exit 1'
+    ctx.ecrire("Makefile", modele("Makefile").replace("{test}", test),
+               f"créer Makefile (make test : {cmd})" if cmd else "créer Makefile (cibles à remplir)")
+    outil = {"python3 -m pytest -q": "pytest", "npm test": "npm", "go test ./...": "go", "cargo test": "cargo"}.get(cmd)
+    absent = outil == "pytest" and subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0
+    if outil and (absent or (outil != "pytest" and not shutil.which(outil))):
+        ctx.dire(f"  ! {outil} n'est pas installé sur cette machine : make test échouera tant qu'il manque")
+
+
+def creer_arborescence(ctx):
+    crees = []
+    for rel in [f"{MEM}/{c}" for c in CATEGORIES] + [PROP, REJ, AGENTS_DIR, INTEG, LOCAL]:
+        if ctx.creer_dossier(rel):
+            crees.append(rel)
+        # dossiers vides gardés par git, pour que l'arborescence soit la même sur chaque clone
+        if rel != LOCAL and not ctx.essai and not any(ctx.chemin(rel).iterdir()):
+            (ctx.chemin(rel) / ".gitkeep").write_text("", encoding="utf-8")
+    if crees:
+        ctx.action("créer .ai/ (memory, inbox, agents, integrations, local)")
+
+
+def fichier_config(ctx, profil, agents):
+    if ctx.chemin(CONFIG).exists():
+        texte = migrer_config_texte(ctx.lire(CONFIG))
+        lire_yaml(texte, CONFIG)
+        nouveau = maj_cle_yaml(maj_cle_yaml(texte, "profile", profil), "agents", agents)
+        ctx.ecrire(CONFIG, nouveau, f"mettre à jour {CONFIG}")
+    else:
+        texte = (modele("config.yaml").replace("{version}", VERSION).replace("{projet}", yaml_valeur(ctx.dossier.name))
+                 .replace("{profil}", profil).replace("{agents}", yaml_valeur(agents)))
+        ctx.ecrire(CONFIG, texte, f"créer {CONFIG}")
+
+
+def consignes_agent(ctx, aid):
+    rel = f"{AGENTS_DIR}/{aid}.md"
+    if not ctx.chemin(rel).exists():
+        texte = f"# Consignes propres à {AGENTS[aid]['nom']}\n<!-- Facultatif : ce qui ne concerne que cet assistant. -->\n"
+        if aid == "claude-code":
+            texte += "\n" + modele("compact.md")
+        ctx.ecrire(rel, texte, f"créer {rel}")
+    return rel
+
+
+ANCIENS_CHAMPS = re.compile(r"^(titre|categorie|statut|verifie|fichiers|remplace|raison_refus):", re.M)
+
+
+def migrer_noms(ctx):
+    """Projet préparé avec les anciens noms français : config.yaml, connaissances et modules passent aux noms anglais."""
+    texte = ctx.lire(CONFIG)
+    if texte and migrer_config_texte(texte) != texte:
+        ctx.ecrire(CONFIG, migrer_config_texte(texte), f"{CONFIG} : noms passés en anglais")
+    n = 0
+    for c in connaissances(ctx):
+        brut = c["chemin"].read_text(encoding="utf-8")
+        entete = brut.split("\n---", 1)[0]
+        if ANCIENS_CHAMPS.search(entete) or re.search(r"^status: (actif|perime|archive)\s*$", entete, re.M):
+            n += 1
+            if not ctx.essai:
+                c["chemin"].write_text(texte_connaissance({k: v for k, v in c.items() if k not in ("lieu", "chemin")}), encoding="utf-8")
+    if n:
+        ctx.action(f"mémoire : {n} connaissance(s) passée(s) aux noms anglais")
+    for f in sorted(ctx.chemin(INTEG).glob("*.json")) if ctx.chemin(INTEG).is_dir() else []:
+        d = ctx.lire_json(ctx.rel(f))
+        if "valeurs" in d:
+            d["values"] = d.pop("valeurs")
+            ctx.ecrire_json(ctx.rel(f), d, None)
+
+
+def generer_contexte(ctx, cfg):
+    """Bloc ai-env d'AGENTS.md, fichiers propres à chaque assistant, index de la mémoire."""
+    migrer_noms(ctx)
+    bloc = DEBUT + "\n" + modele("AGENTS.md").strip() + "\n" + FIN + "\n"
+    agents_md = ctx.lire("AGENTS.md")
+    ctx.ecrire("AGENTS.md", remplacer_bloc(agents_md, bloc), "mettre à jour le bloc ai-env d'AGENTS.md")
+    for aid in cfg.get("agents", []):
+        a = AGENTS.get(aid)
+        if not a:
+            ctx.dire(f"  ! assistant inconnu dans {CONFIG} : {aid} (choix : {', '.join(AGENTS)})")
+            continue
+        rel_consignes = consignes_agent(ctx, aid)
+        propres = a_du_contenu(ctx.chemin(rel_consignes)) or (ctx.essai and aid == "claude-code")
+        if a["mode"] == "natif":
+            continue
+        if a["mode"] == "import":
+            lignes = ["@AGENTS.md", f"@{INDEX}"] + ([f"@{rel_consignes}"] if propres else [])
+            texte = retirer_bloc(ctx.lire(a["fichier"]), ANCIEN_DEBUT, ANCIEN_FIN)
+            nouveau = remplacer_bloc(texte, DEBUT + "\n" + "\n".join(lignes) + "\n" + FIN + "\n", en_tete=True)
+            ctx.ecrire(a["fichier"], nouveau, f"mettre à jour {a['fichier']} (importe AGENTS.md et l'index)")
+            continue
+        texte = ("Instructions du projet : lire AGENTS.md à la racine, puis .ai/memory/index.md (mémoire du projet).\n"
+                 + (f"Consignes propres à {a['nom']} : {rel_consignes}\n" if propres else ""))
+        if a["mode"] == "mdc":
+            ctx.ecrire(a["fichier"], "---\ndescription: Instructions du projet (ai-env)\nalwaysApply: true\n---\n" + texte,
+                       f"mettre à jour {a['fichier']}")
+        else:
+            nouveau = remplacer_bloc(ctx.lire(a["fichier"]), DEBUT + "\n" + texte + FIN + "\n")
+            ctx.ecrire(a["fichier"], nouveau, f"mettre à jour {a['fichier']}")
+    if "claude-code" in cfg.get("agents", []):
+        reglages = ctx.lire_json(".claude/settings.json")
+        fusionner(reglages, {"permissions": {"allow": [
+            "Bash(ai-env memory search*)", "Bash(ai-env memory propose*)", "Bash(ai-env status*)"]}})
+        ctx.ecrire_json(".claude/settings.json", reglages, "autoriser ai-env memory search/propose et status pour Claude Code")
+        mode = mode_rappel(cfg)
+        if mode == "non":
+            reglages = ctx.lire_json(".claude/settings.json") if not ctx.essai else reglages
+            if retirer_hook_stop(reglages):
+                ctx.ecrire_json(".claude/settings.json", reglages, "retirer le rappel de fin de session (stop_reminder: off)")
+        else:
+            reglages = ctx.lire_json(".claude/settings.json") if not ctx.essai else reglages
+            fusionner(reglages, {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": HOOK_STOP}]}]}})
+            ctx.ecrire_json(".claude/settings.json", reglages,
+                            f"installer le rappel de fin de session (hook Stop, mode {mode} : voir stop_reminder dans {CONFIG})")
+        reglages = ctx.lire_json(".claude/settings.json") if not ctx.essai else reglages
+        if option_oui_non(cfg, "proteger_memoire"):
+            fusionner(reglages, {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                                                           "hooks": [{"type": "command", "command": HOOK_PRETOOL}]}]}})
+            ctx.ecrire_json(".claude/settings.json", reglages,
+                            "protéger .ai/memory et .ai/inbox des modifications directes de Claude (hook PreToolUse)")
+        elif retirer_hook(reglages, "PreToolUse", HOOK_PRETOOL):
+            ctx.ecrire_json(".claude/settings.json", reglages, "retirer la protection de la mémoire (protect_memory: false)")
+    hooks_autres_assistants(ctx, cfg)
+    installer_precommit(ctx, cfg)
+    ecrire_index(ctx, cfg)
+
+
+def ajouter_gitignore(ctx, lignes):
+    actuel = ctx.lire(".gitignore")
+    manquantes = [l for l in lignes if l not in set(actuel.splitlines())]
+    if manquantes:
+        sep = "" if not actuel or actuel.endswith("\n") else "\n"
+        ctx.ecrire(".gitignore", actuel + sep + "\n".join(manquantes) + "\n", f"ignorer dans git : {', '.join(manquantes)}")
+
+
+def importer_architecture(ctx):
+    """docs/architecture.md (flow-setup) → une connaissance d'architecture par section « ## »."""
+    p = ctx.chemin("docs/architecture.md")
+    if not p.exists() or any(c.get("source") == "docs/architecture.md" for c in connaissances(ctx)):
+        return
+    sections, titre, corps = [], None, []
+    for ligne in p.read_text(encoding="utf-8").splitlines():
+        if ligne.startswith("## "):
+            if titre:
+                sections.append((titre, "\n".join(corps).strip()))
+            titre, corps = ligne[3:].strip(), []
+        elif titre:
+            corps.append(ligne)
+    if titre:
+        sections.append((titre, "\n".join(corps).strip()))
+    sections = [(t, c) for t, c in sections if c and "(à rédiger" not in c]
+    if not sections:
+        return
+    if not ctx.demander_oui(f"\nImporter docs/architecture.md dans la mémoire ({len(sections)} section(s), une connaissance chacune) ?", True):
+        return
+    ids = []
+    for t, corps in sections:
+        cid = prochain_id(ctx, "architecture", ids)
+        ids.append(cid)
+        publier(ctx, {"id": cid, "titre": t, "categorie": "architecture", "statut": "actif", "date": aujourdhui(),
+                      "agent": "ai-env", "source": "docs/architecture.md", "corps": corps})
+    ctx.dire("  i docs/architecture.md est gardé ; la mémoire est désormais la référence.")
+
+
+def reprendre_flow_setup(ctx):
+    """Projet préparé par flow-setup : reprend son profil et ses outils."""
+    ancien = ctx.lire_json(ANCIEN_ETAT)
+    if not ancien.get("outils"):
+        return {}
+    ctx.dire(f"\nReprise de {ANCIEN_ETAT} (flow-setup)")
+    local = lire_etat_local(ctx)
+    for oid, info in ancien["outils"].items():
+        ecrire_integration(ctx, oid, info.get("valeurs", {}))
+        local["configure"].setdefault(oid, info.get("date", aujourdhui()))
+    ecrire_etat_local(ctx, local)
+    profil = ancien.get("profil")
+    return {"profil": "team" if profil == "equipe" else profil, "modules": list(ancien["outils"])}
+
+
+# --- modules --------------------------------------------------------------------------------------
+def conflit(outil, choisis):
+    for autre in outil.get("conflits", []):
+        if autre in choisis:
+            return autre
+    return None
+
+
+def installer_outil(ctx, outil, local, forcer=False):
+    oid = outil["id"]
+    deja = oid in local["configure"] and not forcer
+    ctx.dire(f"\n{outil['nom']} — {outil['description']}")
+    tel = outil.get("telemetrie") or {}
+    if tel.get("info"):
+        ctx.dire(f"  i Télémétrie : {tel['info']}")
+
+    # 1. valeurs à demander (adresse, jeton…)
+    valeurs, publiques = {}, {}
+    for d in outil.get("demander", []):
+        defaut = lire_integration(ctx, oid).get("valeurs", {}).get(d["cle"])
+        v = ctx.demander_valeur(d["question"], d.get("secret", False), defaut)
+        if not v:
+            ctx.dire(f"  – {d['cle']} manquant : {outil['nom']} n'est pas installé. Relancer : ai-env module install {oid}")
+            return False
+        valeurs[d["cle"]] = v
+        if not d.get("secret"):
+            publiques[d["cle"]] = v
+
+    # 2. programme : détecter, sinon installer
+    if outil.get("detecter"):
+        if present(outil["detecter"]):
+            ctx.dire(f"  = déjà installé ({outil['detecter']})")
+        else:
+            cmd = (outil.get("installer") or {}).get(plateforme())
+            if not cmd:
+                ctx.dire(f"  ! installation automatique impossible ici. {outil.get('aide_installation', '')}".rstrip())
+                return False
+            if not ctx.demander_oui(f"  Installer avec « {cmd} » ?", True):
+                return False
+            if not ctx.executer(cmd, f"installer {outil['nom']} : {cmd}"):
+                return False
+
+    # 3. réglages Claude Code du projet
+    if outil.get("reglages"):
+        reglages = ctx.lire_json(".claude/settings.json")
+        fusionner(reglages, outil["reglages"])
+        ctx.ecrire_json(".claude/settings.json", reglages, f"réglages {oid} dans .claude/settings.json")
+
+    # 4. serveur MCP
+    if outil.get("mcp"):
+        installer_mcp(ctx, outil, valeurs)
+
+    # 5. plugin d'une marketplace
+    if outil.get("plugin"):
+        pl = outil["plugin"]
+        reglages = ctx.lire_json(".claude/settings.json")
+        fusionner(reglages, {
+            "extraKnownMarketplaces": {pl["marketplace"]: {"source": pl["source"]}},
+            "enabledPlugins": {f"{pl['nom']}@{pl['marketplace']}": True},
+        })
+        ctx.ecrire_json(".claude/settings.json", reglages, f"activer le plugin {pl['nom']}@{pl['marketplace']}")
+
+    # 6. configuration sur cette machine (une seule fois, sauf avec module install), télémétrie
+    configure = True
+    for cmd in ([] if deja else outil.get("configurer", [])):
+        configure = ctx.executer(remplacer(cmd, valeurs)) and configure
+    if tel.get("desactiver") and not deja:
+        if ctx.demander_oui(f"  Désactiver la télémétrie de {outil['nom']} ?", True):
+            ctx.executer(tel["desactiver"])
+    if outil.get("gitignore"):
+        ajouter_gitignore(ctx, outil["gitignore"])
+    if outil.get("portee_globale"):
+        ctx.dire(f"  i {outil['portee_globale']}")
+    if outil.get("apres"):
+        ctx.dire(f"  → {outil['apres']}")
+
+    ecrire_integration(ctx, oid, publiques)
+    if configure and not ctx.essai:
+        local["configure"][oid] = aujourdhui()
+    return True
+
+
+def installer_mcp(ctx, outil, valeurs):
+    m = outil["mcp"]
+    config = remplacer(m["config"], valeurs)
+    if m.get("portee", "projet") == "projet":
+        # .mcp.json versionné : partagé avec l'équipe, approuvé d'avance dans settings.json
+        mcp = ctx.lire_json(".mcp.json")
+        mcp.setdefault("mcpServers", {})
+        if mcp["mcpServers"].get(m["nom"]) != config:
+            mcp["mcpServers"][m["nom"]] = config
+            ctx.ecrire_json(".mcp.json", mcp, f"serveur MCP {m['nom']} dans .mcp.json")
+        reglages = ctx.lire_json(".claude/settings.json")
+        fusionner(reglages, {"enabledMcpjsonServers": [m["nom"]]})
+        ctx.ecrire_json(".claude/settings.json", reglages, f"approuver le serveur {m['nom']} pour ce projet")
+    else:
+        # portée locale : contient des secrets, stockée par Claude Code hors du dépôt (~/.claude.json)
+        cmd = ["claude", "mcp", "add-json", m["nom"], json.dumps(config), "--scope", "local"]
+        affiche = " ".join(shlex.quote(c) for c in cmd[:4]) + " '<config, secrets masqués>' --scope local"
+        if ctx.essai:
+            ctx.action(f"exécuter : {affiche}")
+        elif not shutil.which("claude"):
+            ctx.dire(f"  ! commande claude introuvable : ajoutez le serveur plus tard avec ai-env module install {outil['id']}")
+        else:
+            subprocess.run(["claude", "mcp", "remove", m["nom"], "--scope", "local"], cwd=ctx.dossier, capture_output=True)
+            r = subprocess.run(cmd, cwd=ctx.dossier, capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"  ✗ exécuter : {affiche}\n    ! échec : {r.stderr.strip()[:300]}")
+                ctx.echecs.append(affiche)
+            else:
+                ctx.action(f"exécuter : {affiche}")
+
+
+# --- commandes : init, module -------------------------------------------------------------------
+def demander_agents(ctx, args, cfg):
+    if args.agents:
+        agents = [a.strip() for a in args.agents.split(",") if a.strip()]
+    elif cfg.get("agents"):
+        agents = cfg["agents"]
+    elif ctx.oui:
+        agents = ["claude-code"]
+    else:
+        rep = input(f"Assistants utilisés (séparés par des virgules) : {', '.join(AGENTS)} [claude-code] : ")
+        agents = [a.strip() for a in rep.split(",") if a.strip()] or ["claude-code"]
+    inconnus = [a for a in agents if a not in AGENTS]
+    if inconnus:
+        raise Erreur(f"Assistant inconnu : {', '.join(inconnus)} (choix : {', '.join(AGENTS)})")
+    return list(dict.fromkeys(agents))
+
+
+def raccourci_commande(ctx):
+    """Les assistants appellent « ai-env » : la commande doit être dans le PATH."""
+    chemin, dans_path = localiser("ai-env")
+    if chemin and dans_path:
+        return
+    cible = dossier_local_bin() / "ai-env"
+    if not chemin:
+        if plateforme() == "windows":
+            ctx.dire(f"\n  ! « ai-env » n'est pas une commande connue : ajoutez {ICI} au PATH.")
+            return
+        if not ctx.demander_oui(f"\nCréer la commande ai-env ({cible} → {ICI / 'ai-env'}) ?", True):
+            return
+        ctx.action(f"créer {cible}")
+        if not ctx.essai:
+            cible.parent.mkdir(parents=True, exist_ok=True)
+            if cible.is_symlink() or cible.exists():
+                cible.unlink()
+            cible.symlink_to(ICI / "ai-env")
+    if str(dossier_local_bin()) in os.environ.get("PATH", "").split(os.pathsep):
+        return
+    ctx.dire(f"  ! {dossier_local_bin()} n'est pas dans le PATH : ajoutez à ~/.profile la ligne\n"
+             f"      export PATH=\"$HOME/.local/bin:$PATH\"\n"
+             f"    sinon les assistants ne trouveront ni ai-env ni les programmes installés là (rtk, codegraph).")
+
+
+def cmd_init(ctx, args):
+    ctx.dire(f"ai-env {VERSION} — projet : {ctx.dossier}" + ("  (essai : rien ne sera modifié)" if ctx.essai else ""))
+    cfg = ctx.config()
+    repris = {} if ctx.chemin(CONFIG).exists() else reprendre_flow_setup(ctx)
+    profil = args.profil or cfg.get("profil") or repris.get("profil")
+    if not profil:
+        if ctx.oui:
+            profil = "solo"
+        else:
+            rep = input("Profil ? minimal (rtk + permissions) / solo (+ CodeGraph) / team (+ GitHub) [solo] : ").strip().lower()
+            profil = rep or "solo"
+    if profil not in PROFILS:
+        raise Erreur(f"Profil inconnu : {profil} (choix : {', '.join(PROFILS)})")
+    agents = demander_agents(ctx, args, cfg)
+
+    ctx.dire("\nArborescence et instructions")
+    creer_arborescence(ctx)
+    fichier_config(ctx, profil, agents)
+    cfg = ctx.config()
+    cfg["agents"], cfg["profil"] = agents, profil
+    creer_makefile(ctx)
+    ajouter_gitignore(ctx, [".ai/local/", ".claude/settings.local.json"])
+    importer_architecture(ctx)
+    generer_contexte(ctx, cfg)
+
+    local = lire_etat_local(ctx)
+    modules = list(dict.fromkeys(cfg.get("modules", []) + repris.get("modules", [])))
+    choisis = set(modules)
+    for oid, outil in ctx.catalogue.items():
+        par_defaut = profil in outil.get("profils", []) or oid in modules
+        autre = conflit(outil, choisis - {oid})
+        if autre:
+            if par_defaut and oid not in modules:
+                ctx.dire(f"\n{outil['nom']} : ignoré, incompatible avec {autre} déjà choisi.")
+            continue
+        if not ctx.demander_oui(outil["question"], par_defaut):
+            continue
+        if installer_outil(ctx, outil, local):
+            choisis.add(oid)
+            if oid not in modules:
+                modules.append(oid)
+    ecrire_etat_local(ctx, local)
+    ctx.maj_config("modules", modules)
+    raccourci_commande(ctx)
+    resume(ctx, profil, modules)
+
+
+def cmd_module_install(ctx, args):
+    outil = ctx.catalogue.get(args.nom)
+    if not outil:
+        raise Erreur(f"Module inconnu : {args.nom}. Voir : ai-env module list")
+    modules = ctx.config().get("modules", [])
+    autre = conflit(outil, set(modules) - {outil["id"]})
+    if autre:
+        raise Erreur(f"{outil['nom']} est incompatible avec {autre}, déjà installé. Retirez {autre} de {CONFIG} d'abord.")
+    local = lire_etat_local(ctx)
+    if installer_outil(ctx, outil, local, forcer=True):
+        ecrire_etat_local(ctx, local)
+        if outil["id"] not in modules:
+            ctx.maj_config("modules", modules + [outil["id"]])
+        resume(ctx, ctx.config().get("profil", "-"), ctx.config().get("modules", []))
+
+
+def retirer_reglages(base, ajout, garder):
+    """Retire de « base » les valeurs de liste apportées par « ajout », sauf celles que « garder » apporte aussi."""
+    for cle, val in ajout.items():
+        if isinstance(val, dict) and isinstance(base.get(cle), dict):
+            retirer_reglages(base[cle], val, garder.get(cle, {}) if isinstance(garder.get(cle), dict) else {})
+            if not base[cle]:
+                del base[cle]
+        elif isinstance(val, list) and isinstance(base.get(cle), list):
+            a_garder = garder.get(cle, []) if isinstance(garder.get(cle), list) else []
+            base[cle] = [v for v in base[cle] if v not in val or v in a_garder]
+            if not base[cle]:
+                del base[cle]
+
+
+def cmd_module_remove(ctx, args):
+    oid = args.nom
+    cfg = ctx.config()
+    modules = cfg.get("modules", [])
+    if oid not in modules and not ctx.chemin(f"{INTEG}/{oid}.json").exists():
+        raise Erreur(f"{oid} n'est pas installé dans ce projet. Voir : ai-env module list")
+    outil = ctx.catalogue.get(oid, {"id": oid, "nom": oid})
+    if not ctx.demander_oui(f"Retirer {outil['nom']} de ce projet ?", True):
+        return 0
+    ctx.dire(f"\nRetrait de {outil['nom']}")
+    autres = [ctx.catalogue[m] for m in modules if m != oid and m in ctx.catalogue]
+    garder = {}
+    for o in autres:
+        fusionner(garder, json.loads(json.dumps(o.get("reglages") or {})))
+    reglages = ctx.lire_json(".claude/settings.json")
+    avant = json.dumps(reglages, sort_keys=True)
+    if outil.get("reglages"):
+        retirer_reglages(reglages, outil["reglages"], garder)
+    m = outil.get("mcp")
+    if m and m.get("portee", "projet") == "projet":
+        mcp = ctx.lire_json(".mcp.json")
+        if m["nom"] in mcp.get("mcpServers", {}):
+            del mcp["mcpServers"][m["nom"]]
+            ctx.ecrire_json(".mcp.json", mcp, f"retirer le serveur MCP {m['nom']} de .mcp.json")
+        retirer_reglages(reglages, {"enabledMcpjsonServers": [m["nom"]]}, {})
+    elif m:
+        if ctx.essai:
+            ctx.action(f"exécuter : claude mcp remove {m['nom']} --scope local")
+        elif shutil.which("claude"):
+            subprocess.run(["claude", "mcp", "remove", m["nom"], "--scope", "local"], cwd=ctx.dossier, capture_output=True)
+            ctx.action(f"exécuter : claude mcp remove {m['nom']} --scope local")
+    pl = outil.get("plugin")
+    if pl:
+        cle = f"{pl['nom']}@{pl['marketplace']}"
+        reglages.get("enabledPlugins", {}).pop(cle, None)
+        if not reglages.get("enabledPlugins"):
+            reglages.pop("enabledPlugins", None)
+        if not any((o.get("plugin") or {}).get("marketplace") == pl["marketplace"] for o in autres):
+            reglages.get("extraKnownMarketplaces", {}).pop(pl["marketplace"], None)
+            if not reglages.get("extraKnownMarketplaces"):
+                reglages.pop("extraKnownMarketplaces", None)
+    if json.dumps(reglages, sort_keys=True) != avant:
+        ctx.ecrire_json(".claude/settings.json", reglages, f"retirer les réglages de {oid} de .claude/settings.json")
+    local = lire_etat_local(ctx)
+    if oid in local["configure"]:
+        for cmd in outil.get("retirer", []):
+            if ctx.demander_oui(f"  Annuler sa configuration sur cette machine (« {cmd} ») ?", True):
+                ctx.executer(cmd)
+        if not ctx.essai:
+            local["configure"].pop(oid, None)
+        ecrire_etat_local(ctx, local)
+    if ctx.chemin(f"{INTEG}/{oid}.json").exists():
+        ctx.action(f"supprimer {INTEG}/{oid}.json")
+        ctx.supprimer(f"{INTEG}/{oid}.json")
+    if oid in modules:
+        ctx.maj_config("modules", [x for x in modules if x != oid])
+    if outil.get("detecter"):
+        ctx.dire(f"  i Le programme reste installé sur la machine ({outil.get('source', outil['detecter'])}) : "
+                 "le désinstaller à la main s'il ne sert plus ailleurs.")
+    if outil.get("gitignore"):
+        ctx.dire(f"  i Fichiers locaux du module, à supprimer à la main si besoin : {', '.join(outil['gitignore'])}")
+    print("\nTerminé." if not ctx.essai else "\nEssai terminé : relancer sans --dry-run pour appliquer.")
+    return 1 if ctx.echecs else 0
+
+
+def cmd_module_list(ctx, args):
+    modules = ctx.config().get("modules", [])
+    local = lire_etat_local(ctx)
+    print(f"{'module':18} {'type':9} {'profils':22} état")
+    for oid, o in ctx.catalogue.items():
+        if oid in modules:
+            st = "installé" + ("" if oid in local["configure"] else " (à configurer sur cette machine : ai-env module install " + oid + ")")
+        elif o.get("detecter") and present(o["detecter"]):
+            st = "présent sur la machine, pas dans ce projet"
+        else:
+            st = "-"
+        print(f"{oid:18} {o['type']:9} {', '.join(o.get('profils', [])) or 'au choix':22} {st}")
+
+
+def resume(ctx, profil, modules):
+    print("\nTerminé." if not ctx.essai else "\nEssai terminé : relancer sans --dry-run pour appliquer.")
+    if ctx.echecs:
+        print(f"  ! {len(ctx.echecs)} commande(s) ont échoué, à relancer à la main :")
+        for c in ctx.echecs:
+            print(f"      {c}")
+    print(f"  Profil : {profil} ; modules : {', '.join(modules) or 'aucun'}")
+    if any(ctx.catalogue.get(o, {}).get("mcp") for o in modules):
+        print("  Redémarrer les assistants pour charger les serveurs MCP. Bilan : ai-env doctor")
+
+
+# --- commandes : mémoire --------------------------------------------------------------------------
+def nom_agent(args, ctx, saisi=False):
+    """Auteur d'une proposition. « humain » seulement si les champs ont été tapés en réponse aux questions :
+    un assistant peut avoir un pseudo-terminal (script, tmux, Gemini CLI…), il ne répond pas aux questions."""
+    if args.agent:
+        return args.agent
+    if os.environ.get("AI_ENV_AGENT"):
+        return os.environ["AI_ENV_AGENT"]
+    if saisi:
+        return "human"
+    if os.environ.get("CLAUDECODE"):
+        return "claude-code"
+    return "unknown"   # une personne qui donne toutes les options peut préciser --agent human
+
+
+def lire_corps(ctx, args):
+    if args.texte is not None and args.texte != "-":
+        return args.texte
+    if args.texte == "-" or not ctx.tty:
+        return sys.stdin.read()
+    if ctx.oui:
+        return ""
+    print("Texte (court ; terminer par une ligne vide) :")
+    lignes = []
+    while True:
+        l = input()
+        if not l.strip():
+            break
+        lignes.append(l)
+    return "\n".join(lignes)
+
+
+def cmd_memory_propose(ctx, args):
+    cfg = ctx.config()
+    interactif = ctx.tty and not ctx.oui
+    saisi = interactif and not (args.categorie and args.titre and args.source and args.texte is not None)
+    categorie = args.categorie or (input(f"Catégorie ({', '.join(CATEGORIES)}) : ").strip() if interactif else None)
+    titre = args.titre or (input("Titre (une ligne) : ").strip() if interactif else None)
+    source = args.source or (input("Source (fichier, commande, document, discussion) : ").strip() if interactif else None)
+    corps = lire_corps(ctx, args)
+    manquants = [o for o, v in (("--category", categorie), ("--title", titre), ("--source", source)) if not v]
+    if manquants:
+        raise Erreur(f"Il manque {', '.join(manquants)}. Exemple :\n"
+                     '  ai-env memory propose --category experiences --title "…" --source "…" --text "…"')
+    c = {"categorie": categorie, "titre": titre.strip(), "source": source.strip(), "corps": corps.strip(),
+         "statut": "actif", "date": aujourdhui(), "agent": nom_agent(args, ctx, saisi),
+         "fichiers": [f.strip() for f in (args.fichiers or "").split(",") if f.strip()], "remplace": args.remplace,
+         "tags": lire_tags(args.tags)}
+    avert = []
+    pb = controles(ctx, c, avertissements=avert)
+    if pb:
+        print("✗ Proposition refusée par les contrôles :")
+        for p in pb:
+            print(f"  - {p}")
+        return 1
+    for a in avert:
+        print(f"  ! {a} : relecture humaine obligatoire")
+    c["id"] = prochain_id(ctx, categorie)
+    if cfg.get("validation", {}).get(categorie) == "auto" and not avert:
+        rel = publier(ctx, c)
+        ecrire_index(ctx, cfg)
+        print(f"Publiée directement (validation « auto » pour {categorie}) : {c['id']}")
+        return 0
+    rel = f"{PROP}/{nom_fichier(c)}"
+    ctx.ecrire(rel, texte_connaissance(c), f"proposer {c['id']} : {rel}")
+    print(f"En attente de relecture humaine : ai-env memory review")
+    return 0
+
+
+def afficher_proposition(ctx, c, i, n):
+    print(f"\n[{i}/{n}] {c['id']} ({c.get('categorie')}) — {c.get('titre')}")
+    print(f"  source : {c.get('source')}   agent : {c.get('agent', '?')}   date : {c.get('date', '?')}")
+    if c.get("fichiers"):
+        print(f"  fichiers : {', '.join(c['fichiers'])}")
+    if c.get("tags"):
+        print(f"  étiquettes : {', '.join(c['tags'])}")
+    if c.get("remplace"):
+        print(f"  remplace : {c['remplace']}")
+    for l in c.get("corps", "").strip().splitlines():
+        print(f"  │ {l}")
+    avert = []
+    remarques = controles(ctx, c, ignorer=c["chemin"], avertissements=avert) + avert
+    for p in remarques:
+        print(f"  ! {p}")
+    return remarques
+
+
+def accepter(ctx, c):
+    publier(ctx, c)
+    ctx.supprimer(ctx.rel(c["chemin"]))
+
+
+def refuser(ctx, c, raison):
+    c = {k: v for k, v in c.items() if k not in ("lieu",)}
+    chemin = c.pop("chemin")
+    c["raison_refus"] = raison
+    rel = f"{REJ}/{chemin.name}"
+    ctx.ecrire(rel, texte_connaissance(c), f"refuser {c['id']} : {rel}")
+    ctx.supprimer(ctx.rel(chemin))
+
+
+def commit_memoire(ctx, message):
+    if ctx.essai or not ctx.est_depot_git():
+        return
+    chemins = [p for p in (MEM, ".ai/inbox") if ctx.chemin(p).exists()]
+    ctx.git("add", "-A", "--", *chemins)
+    if ctx.git("diff", "--cached", "--quiet", "--", *chemins).returncode == 0:
+        return
+    r = ctx.git("commit", "-q", "-m", message, "--", *chemins)
+    if r.returncode == 0:
+        ctx.action(f"commit : {message}")
+    else:
+        print(f"  ! commit impossible : {(r.stderr or r.stdout).strip()[:300]}")
+
+
+def lire_lignes(invite):
+    print(invite)
+    lignes = []
+    while True:
+        l = input()
+        if not l.strip():
+            return "\n".join(lignes)
+        lignes.append(l)
+
+
+def revoir(ctx, args, cfg):
+    """Connaissances dont les fichiers cités ont changé : confirmer, mettre à jour ou archiver."""
+    liste = a_revoir(ctx)
+    par_id = {c["id"]: c for c, _ in liste}
+    faits = {"confirmée(s)": 0, "mise(s) à jour": 0, "archivée(s)": 0}
+
+    def ecrire(c, quoi):
+        c["verifie"] = aujourdhui()
+        ctx.ecrire(ctx.rel(c["chemin"]), texte_connaissance({k: v for k, v in c.items() if k not in ("lieu", "chemin")}),
+                   f"{c['id']} {quoi}")
+
+    if args.confirmer or args.archiver:
+        for i in args.confirmer or []:
+            if i not in par_id:
+                raise Erreur(f"{i} n'est pas à revoir (voir ai-env memory review --stale)")
+            ecrire(par_id[i], "confirmée")
+            faits["confirmée(s)"] += 1
+        for i in args.archiver or []:
+            if i not in par_id:
+                raise Erreur(f"{i} n'est pas à revoir (voir ai-env memory review --stale)")
+            par_id[i]["statut"] = "archive"
+            ecrire(par_id[i], "archivée")
+            faits["archivée(s)"] += 1
+    else:
+        if not liste:
+            print("Aucune connaissance à revoir.")
+            return 0
+        if not ctx.tty:
+            raise Erreur("La relecture est humaine : lancer dans un terminal, ou --confirm ID / --archive ID.")
+        for n, (c, raison) in enumerate(liste, 1):
+            print(f"\n[{n}/{len(liste)}] {c['id']} ({c.get('categorie')}) — {c.get('titre')}\n  à revoir : {raison}")
+            for l in c.get("corps", "").strip().splitlines():
+                print(f"  │ {l}")
+            while True:
+                rep = input("  [c]onfirmer, [m]ettre à jour, [a]rchiver, [p]asser, [q]uitter ? ").strip().lower()[:1]
+                if rep in ("c", "m", "a", "p", "q"):
+                    break
+            if rep == "q":
+                break
+            if rep == "c":
+                ecrire(c, "confirmée")
+                faits["confirmée(s)"] += 1
+            elif rep == "m":
+                texte = lire_lignes("  Nouveau texte (terminer par une ligne vide) :")
+                if texte.strip():
+                    c["corps"] = texte
+                    ecrire(c, "mise à jour")
+                    faits["mise(s) à jour"] += 1
+            elif rep == "a":
+                c["statut"] = "archive"
+                ecrire(c, "archivée")
+                faits["archivée(s)"] += 1
+    total = sum(faits.values())
+    if total:
+        ecrire_index(ctx, cfg)
+        if not args.sans_commit:
+            commit_memoire(ctx, "Mémoire revue : " + ", ".join(f"{n} {k}" for k, n in faits.items() if n))
+    print("\n" + (", ".join(f"{n} {k}" for k, n in faits.items()) + f", {len(liste) - total} restante(s)."))
+    return 0
+
+
+def cmd_memory_review(ctx, args):
+    cfg = ctx.config()
+    if args.a_revoir:
+        return revoir(ctx, args, cfg)
+    props = connaissances(ctx, ("propose",))
+    if args.categorie:
+        props = [c for c in props if c.get("categorie") == args.categorie]
+    par_id = {c["id"]: c for c in props}
+    acceptees = refusees = 0
+    if args.accepter or args.refuser:
+        for i in args.accepter or []:
+            if i not in par_id:
+                raise Erreur(f"Proposition introuvable : {i}")
+            accepter(ctx, par_id[i])
+            acceptees += 1
+        for i in args.refuser or []:
+            if i not in par_id:
+                raise Erreur(f"Proposition introuvable : {i}")
+            if not args.raison:
+                raise Erreur("--reason est obligatoire pour refuser : elle évite qu'un agent repropose la même chose.")
+            refuser(ctx, par_id[i], args.raison)
+            refusees += 1
+    else:
+        if not props:
+            print("Aucune proposition en attente.")
+            return 0
+        if not ctx.tty:
+            raise Erreur("La relecture est humaine : lancer dans un terminal, ou --accept ID / --reject ID --reason \"…\".")
+        tout = set()   # catégories en « tout accepter »
+        for n, c in enumerate(props, 1):
+            if c.get("categorie") in tout:
+                avert = []
+                if not controles(ctx, c, ignorer=c["chemin"], avertissements=avert) and not avert:
+                    accepter(ctx, c)
+                    acceptees += 1
+                    continue
+            remarques = afficher_proposition(ctx, c, n, len(props))
+            invite = f"  [a]ccepter, [t]out accepter ({c.get('categorie')}), [r]efuser, [p]asser, [q]uitter ? "
+            while True:
+                rep = input(invite).strip().lower()[:1]
+                if rep in ("a", "t", "r", "p", "q"):
+                    break
+            if rep == "q":
+                break
+            if rep == "t":
+                tout.add(c.get("categorie"))
+                if remarques:
+                    print("  (les suivantes avec une remarque seront quand même montrées)")
+                rep = "a"
+            if rep == "a":
+                accepter(ctx, c)
+                acceptees += 1
+            elif rep == "r":
+                raison = ""
+                while not raison:
+                    raison = input("  Raison du refus : ").strip()
+                refuser(ctx, c, raison)
+                refusees += 1
+    if acceptees or refusees:
+        ecrire_index(ctx, cfg)
+        if not args.sans_commit:
+            commit_memoire(ctx, f"Mémoire : {acceptees} acceptée(s), {refusees} refusée(s)")
+    print(f"\n{acceptees} acceptée(s), {refusees} refusée(s), {len(props) - acceptees - refusees} en attente.")
+    return 0
+
+
+def cmd_memory_search(ctx, args):
+    cherche = normaliser(" ".join(args.mots)).split()
+    if not cherche and not args.tag:
+        raise Erreur("Donner au moins un mot à chercher, ou une étiquette avec --tag.")
+    trouves = []
+    for c in connaissances(ctx):
+        if args.tag and not any(meme_tag(args.tag, t) for t in c.get("tags") or []):
+            continue
+        texte = normaliser(" ".join(str(c.get(k, "")) for k in ("id", "titre", "source", "corps"))
+                           + " " + " ".join(c.get("fichiers") or []) + " " + " ".join(c.get("tags") or []))
+        if all(m in texte for m in cherche):
+            trouves.append(c)
+    ordre = {"memoire": 0, "propose": 1, "refuse": 2}
+    trouves.sort(key=lambda c: (ordre[c["lieu"]], c.get("statut") != "actif", str(c.get("date", ""))), reverse=False)
+    if not trouves:
+        quoi = " ".join(args.mots) + (f" (étiquette {args.tag})" if args.tag else "")
+        print(f"Aucun résultat pour « {quoi.strip()} ».")
+        return 0
+    for c in trouves[: args.max]:
+        if c["lieu"] == "refuse":
+            etat = f"refusé : {c.get('raison_refus', 'sans raison')}"
+        elif c["lieu"] == "propose":
+            etat = "en attente"
+        else:
+            etat = {"actif": "actif", "perime": "périmé", "archive": "archivé"}.get(c.get("statut"), c.get("statut"))
+        tags = f" #{' #'.join(c['tags'])}" if c.get("tags") else ""
+        print(f"{c.get('id', '?'):8} [{etat}] {c.get('titre')}{tags} — {ctx.rel(c['chemin'])}")
+    if len(trouves) > args.max:
+        print(f"… {len(trouves) - args.max} autre(s) : préciser la recherche.")
+    return 0
+
+
+def cmd_memory_archive(ctx, args):
+    for c in connaissances(ctx, ("memoire",)):
+        if c.get("id") == args.id:
+            if c.get("statut") == "archive":
+                print(f"{args.id} est déjà archivée.")
+                return 0
+            c["statut"] = "archive"
+            ctx.ecrire(ctx.rel(c["chemin"]), texte_connaissance(c), f"archiver {args.id}")
+            ecrire_index(ctx, ctx.config())
+            return 0
+    raise Erreur(f"Connaissance introuvable dans la mémoire : {args.id}")
+
+
+# --- commandes : contexte, statut, mise à jour, synchronisation -----------------------------------
+def cmd_context_generate(ctx, args):
+    if not ctx.chemin(CONFIG).exists():
+        raise Erreur(f"{CONFIG} absent : lancer d'abord ai-env init.")
+    creer_arborescence(ctx)
+    generer_contexte(ctx, ctx.config())
+    print("Contexte à jour.")
+
+
+SEUIL_COMMITS = 5   # commits hors .ai/ depuis la dernière connaissance au-delà desquels on rappelle
+
+
+def commits_sans_memoire(ctx):
+    """Commits hors .ai/ depuis le dernier changement de la mémoire (ou depuis l'installation d'ai-env)."""
+    if not ctx.est_depot_git():
+        return 0
+    depuis = ctx.git("log", "-1", "--format=%H", "--", MEM, ".ai/inbox").stdout.strip()
+    if not depuis:
+        depuis = (ctx.git("log", "--diff-filter=A", "--format=%H", "--", CONFIG).stdout.split() or [""])[-1]
+    if not depuis:
+        return 0
+    r = ctx.git("rev-list", "--count", f"{depuis}..HEAD", "--", ".", ":(exclude).ai")
+    return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
+
+
+def rappel_commits(ctx):
+    n = commits_sans_memoire(ctx)
+    if n >= SEUIL_COMMITS:
+        return (f"{n} commits depuis la dernière connaissance : y a-t-il un fait à garder ? "
+                "ai-env memory propose (assistant) ou demander « propose à la mémoire ce que tu as appris »")
+    return None
+
+
+def cmd_status(ctx, args):
+    if not ctx.chemin(CONFIG).exists():
+        print("ai-env n'est pas installé dans ce projet : ai-env init")
+        return 1
+    cfg = ctx.config()
+    mem = connaissances(ctx, ("memoire",))
+    actives = [c for c in mem if c.get("statut", "actif") == "actif"]
+    detail = ", ".join(f"{CATEGORIES[cat]} {sum(1 for c in actives if c.get('categorie') == cat)}" for cat in CATEGORIES)
+    props = connaissances(ctx, ("propose",))
+    print(f"ai-env {VERSION} — {cfg.get('projet', ctx.dossier.name)} (profil {cfg.get('profil', '-')})")
+    print(f"  Assistants : {', '.join(cfg['agents']) or 'aucun'}")
+    print(f"  Modules    : {', '.join(cfg['modules']) or 'aucun'}")
+    print(f"  Mémoire    : {len(actives)} active(s) ({detail}), "
+          f"{sum(1 for c in mem if c.get('statut') == 'perime')} périmée(s), {sum(1 for c in mem if c.get('statut') == 'archive')} archivée(s)")
+    print(f"  En attente : {len(props)} proposition(s)" + (" → ai-env memory review" if props else ""))
+    print(f"  Refusées   : {len(connaissances(ctx, ('refuse',)))}")
+    revue = a_revoir(ctx, actives)
+    if revue:
+        print(f"  À revoir   : {len(revue)} → ai-env memory review --stale")
+    rappel = rappel_commits(ctx)
+    if rappel:
+        print(f"  ! {rappel}")
+    return 0
+
+
+def cmd_update(ctx, args):
+    depot = ICI.parent
+    if (depot / ".git").exists() and shutil.which("git"):
+        if ctx.essai:
+            ctx.action(f"git pull --ff-only dans {depot}")
+        elif ctx.demander_oui(f"Mettre à jour ai-env (git pull --ff-only dans {depot}) ?", True):
+            r = subprocess.run(["git", "-C", str(depot), "pull", "--ff-only"], capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"  ! mise à jour impossible : {(r.stderr or r.stdout).strip()[:300]}")
+                return 1
+            ctx.action(f"ai-env à jour ({(r.stdout.strip().splitlines() or ['?'])[-1]})")
+            # relancer la version téléchargée pour régénérer avec ses nouveaux modèles
+            cmd = [sys.executable, str(ICI / "ai-env"), "context", "generate", "--dir", str(ctx.dossier)]
+            sys.stdout.flush()
+            return subprocess.run(cmd).returncode
+    else:
+        ctx.dire(f"  i {depot} n'est pas un dépôt git : mise à jour d'ai-env à faire à la main.")
+    return cmd_context_generate(ctx, args) or 0
+
+
+def renumeroter(ctx, amont):
+    """Même identifiant créé sur deux machines : la connaissance pas encore envoyée en reçoit un nouveau."""
+    distants = set(ctx.git("ls-tree", "-r", "--name-only", amont, "--", ".ai").stdout.split())
+    groupes = {}
+    for c in connaissances(ctx, ("memoire", "propose")):
+        groupes.setdefault(c.get("id"), []).append(c)
+    change = False
+    for cid, liste in groupes.items():
+        if len(liste) < 2:
+            continue
+        for c in [c for c in liste if ctx.rel(c["chemin"]) not in distants]:
+            ancien = ctx.rel(c["chemin"])
+            c["id"] = prochain_id(ctx, c["categorie"])
+            nouveau = str(Path(ancien).parent / nom_fichier(c))
+            ctx.ecrire(nouveau, texte_connaissance({k: v for k, v in c.items() if k not in ("lieu", "chemin")}),
+                       f"{cid} existe déjà ailleurs : renuméroté en {c['id']} ({nouveau})")
+            ctx.supprimer(ancien)
+            change = True
+    return change
+
+
+def cmd_sync(ctx, args):
+    if not ctx.est_depot_git():
+        raise Erreur("Ce projet n'est pas un dépôt git.")
+    cfg = ctx.config()
+    ecrire_index(ctx, cfg)
+    commit_memoire(ctx, "Mémoire : synchronisation ai-env")
+    amont = ctx.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if amont.returncode != 0:
+        print("Pas de branche distante suivie : rien à récupérer ni à envoyer.")
+        return 0
+    amont = amont.stdout.strip()
+    if ctx.essai:
+        ctx.action(f"git pull --rebase --autostash depuis {amont}")
+        return 0
+    r = ctx.git("pull", "--rebase", "--autostash")
+    for _ in range(50):
+        if r.returncode == 0:
+            break
+        conflits = ctx.git("diff", "--name-only", "--diff-filter=U").stdout.split()
+        if conflits != [INDEX]:
+            print(f"✗ Conflit pendant la récupération : {', '.join(conflits) or (r.stderr or r.stdout).strip()[:300]}\n"
+                  "  Résoudre, puis git rebase --continue (ou git rebase --abort pour annuler).")
+            return 1
+        # l'index est généré : on le recalcule au lieu de le fusionner
+        ctx.ecrire(INDEX, texte_index(ctx, cfg), None)
+        ctx.git("add", INDEX)
+        r = subprocess.run(["git", "-C", str(ctx.dossier), "-c", "core.editor=true", "rebase", "--continue"],
+                           capture_output=True, text=True)
+    ctx.action(f"récupéré depuis {amont}")
+    if renumeroter(ctx, amont):
+        commit_memoire(ctx, "Mémoire : identifiants renumérotés après synchronisation")
+    if ecrire_index(ctx, cfg):
+        commit_memoire(ctx, "Mémoire : index recalculé après synchronisation")
+    rappel = rappel_commits(ctx)
+    if rappel:
+        print(f"  ! {rappel}")
+    avance = int(ctx.git("rev-list", "--count", "@{u}..HEAD").stdout.strip() or 0)
+    if not avance:
+        print("Rien à envoyer.")
+        return 0
+    if args.pousser or ctx.demander_oui(f"Envoyer {avance} commit(s) vers {amont} ?", False):
+        r = ctx.git("push")
+        if r.returncode != 0:
+            print(f"✗ Envoi impossible : {(r.stderr or r.stdout).strip()[:300]}")
+            return 1
+        ctx.action(f"envoyé vers {amont}")
+    else:
+        print(f"{avance} commit(s) à envoyer : ai-env sync --push (ou git push).")
+    return 0
+
+
+# --- hook de fin de session (Claude Code) -------------------------------------------------------
+MODES_RAPPEL = ("bloquer", "message", "non")
+
+
+def mode_rappel(cfg):
+    v = cfg.get("rappel_memoire", "bloquer")
+    mode = {True: "bloquer", False: "non"}.get(v, str(v).strip().lower()) if isinstance(v, (bool, str)) else None
+    if mode not in MODES_RAPPEL:
+        raise Erreur(f"{CONFIG} : stop_reminder vaut {v!r} ; valeurs possibles : block, message, off")
+    return mode
+
+
+def option_oui_non(cfg, cle, defaut=True):
+    v = cfg.get(cle, defaut)
+    if isinstance(v, bool):
+        return v
+    if str(v).strip().lower() in ("oui", "yes", "on", "1"):
+        return True
+    if str(v).strip().lower() in ("non", "no", "off", "0"):
+        return False
+    raise Erreur(f"{CONFIG} : {CONFIG_EN.get(cle, cle)} vaut {v!r} ; valeurs possibles : true, false")
+
+
+def retirer_hook(reglages, evenement, commande):
+    groupes = (reglages.get("hooks") or {}).get(evenement) or []
+    restants = [g for g in groupes if not any(h.get("command") == commande for h in g.get("hooks", []))]
+    if len(restants) == len(groupes):
+        return False
+    if restants:
+        reglages["hooks"][evenement] = restants
+    else:
+        del reglages["hooks"][evenement]
+        if not reglages["hooks"]:
+            del reglages["hooks"]
+    return True
+
+
+def retirer_hook_stop(reglages):
+    return retirer_hook(reglages, "Stop", HOOK_STOP)
+
+
+def activite_session(transcript):
+    """(fichiers modifiés, proposition faite) d'après le transcript de la session, sans appel au modèle."""
+    modifies, propose = set(), False
+    try:
+        lignes = Path(transcript).read_text(encoding="utf-8").splitlines()
+    except (OSError, TypeError):
+        return modifies, propose
+    for l in lignes:
+        try:
+            e = json.loads(l)
+        except json.JSONDecodeError:
+            continue
+        contenu = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
+        for b in contenu if isinstance(contenu, list) else []:
+            if not isinstance(b, dict) or b.get("type") != "tool_use":
+                continue
+            entree = b.get("input") or {}
+            if b.get("name") in OUTILS_EDITION:
+                chemin = str(entree.get("file_path") or entree.get("notebook_path") or "")
+                if "/.ai/" not in chemin:
+                    modifies.add(chemin)
+            elif b.get("name") == "Bash" and "ai-env memory propose" in str(entree.get("command", "")):
+                propose = True
+    return modifies, propose
+
+
+FORMATS_HOOK = ("claude", "copilot", "gemini", "cursor", "codex")
+RAISON_RAPPEL = ("fichier(s) modifié(s) dans cette session, rien proposé à la mémoire. Si un fait durable a été "
+                 "appris (procédure, piège, contrainte, décision), propose-le avec ai-env memory propose "
+                 "(voir AGENTS.md) ; sinon, réponds simplement que rien n'est à garder.")
+
+
+def lire_entree_hook():
+    try:
+        e = json.loads(sys.stdin.read() or "{}")
+        return e if isinstance(e, dict) else {}
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+
+
+def changements_git(ctx):
+    """(fichiers modifiés hors .ai/, mémoire touchée) d'après git status : pour les assistants dont on ne lit pas le transcript."""
+    r = ctx.git("status", "--porcelain")
+    dehors, memoire = set(), False
+    for l in r.stdout.splitlines():
+        chemin = l[3:].split(" -> ")[-1].strip('"')
+        if chemin.startswith((".ai/memory", ".ai/inbox")):
+            memoire = True
+        elif not chemin.startswith(".ai/"):
+            dehors.add(chemin)
+    return dehors, memoire
+
+
+def premier_rappel(ctx, cle):
+    """Vrai la première fois pour cette session (création atomique : deux hooks simultanés ne rappellent qu'une fois)."""
+    dossier = ctx.chemin(RAPPELS)
+    dossier.mkdir(parents=True, exist_ok=True)
+    try:
+        os.close(os.open(dossier / hashlib.sha1(cle.encode()).hexdigest()[:16], os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
+
+
+def cmd_hook_stop(ctx, args):
+    """Fin de réponse d'un assistant : un rappel par session si des fichiers ont changé sans proposition à la mémoire.
+    « bloquer » (défaut) : l'assistant doit y répondre ; « message » : affiché à l'utilisateur (Claude Code, Gemini)."""
+    fmt = args.format
+    entree = lire_entree_hook()
+    if not entree or not ctx.chemin(CONFIG).exists():
+        return 0   # entrée vide ou illisible : on ne devine rien
+    try:
+        mode = mode_rappel(ctx.config())
+    except Erreur:
+        return 0
+    if mode == "non" or entree.get("stop_hook_active") or int(entree.get("loop_count") or 0) > 0:
+        return 0
+    if fmt == "claude" and entree.get("transcript_path"):
+        modifies, propose = activite_session(entree.get("transcript_path"))
+    else:
+        modifies, propose = changements_git(ctx)
+    if not modifies or propose:
+        return 0
+    if mode == "message" and fmt not in ("claude", "gemini"):
+        return 0   # pas de canal vers l'utilisateur seul chez cet assistant
+    session = str(entree.get("session_id") or entree.get("sessionId") or entree.get("conversation_id")
+                  or entree.get("transcript_path") or entree.get("transcriptPath") or f"{fmt}-{aujourdhui()}")
+    if not premier_rappel(ctx, session):
+        return 0
+    raison = f"{len(modifies)} " + RAISON_RAPPEL
+    if mode == "message":
+        texte = f"ai-env : {len(modifies)} fichier(s) modifié(s), rien proposé à la mémoire ; demandez « propose à la mémoire ce que tu as appris »."
+        sortie = {"systemMessage": texte}
+    elif fmt == "gemini":
+        sortie = {"decision": "deny", "reason": raison}
+    elif fmt == "cursor":
+        sortie = {"followup_message": raison}
+    else:   # claude, codex, copilot (agentStop)
+        sortie = {"decision": "block", "reason": raison}
+    print(json.dumps(sortie, ensure_ascii=False))
+    return 0
+
+
+# --- protection de la mémoire (Claude Code : PreToolUse) --------------------------------------
+PROTEGES = (MEM, ".ai/inbox")
+ECRITURE_BASH = re.compile(r"(?<![<>&\d])>{1,2}(?!&)|\btee\b|\bsed\b[^|;&]*\s-i|\b(mv|cp|rm|touch|truncate|install|ln|dd)\b"
+                           r"|\bpython3?\b|\bperl\b|\bnode\b|\bruby\b")
+
+
+def touche_memoire(ctx, chemin):
+    try:
+        p = Path(chemin)
+        p = (p if p.is_absolute() else ctx.dossier / p).resolve()
+    except (OSError, ValueError):
+        return False
+    return any(p == (ctx.dossier / d).resolve() or (ctx.dossier / d).resolve() in p.parents for d in PROTEGES)
+
+
+def bash_ecrit_memoire(commande):
+    """Vrai si une commande shell semble écrire dans .ai/memory ou .ai/inbox sans passer par ai-env."""
+    for morceau in re.split(r"&&|\|\||;|\||\n", commande):
+        m = morceau.strip()
+        premier = (shlex.split(m, posix=True)[:1] or [""])[0] if m else ""
+        if Path(premier).name == "ai-env" or re.match(r"python3?\s+\S*ai-env(\s|$)", m):
+            continue
+        if not re.search(r"\.ai/(memory|inbox)", m):
+            continue
+        sans_redir = re.sub(r"\d?>&\d|[12]?>\s*/dev/null", "", m)
+        if ECRITURE_BASH.search(sans_redir):
+            return True
+    return False
+
+
+NOMS_SHELL = {"bash", "powershell", "shell", "run_shell_command"}
+NOMS_EDITION = {"edit", "write", "multiedit", "notebookedit", "create", "str_replace_editor", "write_file",
+                "replace", "delete", "edit_file"}
+RAISON_REFUS = ("ai-env : .ai/memory et .ai/inbox ne se modifient pas directement (contrôles de source, de secrets "
+                "et de doublons, relecture). Utiliser ai-env memory propose, ou ai-env memory archive <id> ; voir AGENTS.md.")
+
+
+def chemins_patch(texte):
+    """Fichiers touchés par un patch au format apply_patch (Codex, Copilot)."""
+    return re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", str(texte), re.M)
+
+
+def chemins_arguments(args):
+    """Valeurs des arguments qui désignent un fichier (path, file_path, filePath, notebook_path…)."""
+    res = []
+    for k, v in (args.items() if isinstance(args, dict) else []):
+        if isinstance(v, str) and ("path" in k.lower() or "file" in k.lower()):
+            res.append(v)
+    return res
+
+
+def decision_pretool(ctx, entree):
+    """Vrai si l'outil demandé écrirait dans la mémoire."""
+    if "toolName" in entree:                      # Copilot CLI, format camelCase
+        nom, args = entree.get("toolName"), entree.get("toolArgs")
+    else:                                         # Claude Code, Codex, Gemini, Cursor, Copilot (format compatible)
+        nom, args = entree.get("tool_name"), entree.get("tool_input")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            args = {"command": args}
+    args = args if isinstance(args, dict) else {}
+    nom = str(nom or "").lower()
+    if nom == "apply_patch":
+        return any(touche_memoire(ctx, c) for c in chemins_patch(args.get("command") or args.get("patch") or args.get("input") or ""))
+    if nom in NOMS_SHELL:
+        return bash_ecrit_memoire(str(args.get("command", "")))
+    if nom in NOMS_EDITION:
+        return any(touche_memoire(ctx, c) for c in chemins_arguments(args))
+    return False
+
+
+def cmd_hook_pretool(ctx, args):
+    """Avant un outil : refuse les écritures directes dans la mémoire, qui contourneraient les contrôles d'ai-env."""
+    fmt = args.format
+    entree = lire_entree_hook()
+    bloque = ctx.chemin(CONFIG).exists() and decision_pretool(ctx, entree)
+    if not bloque:
+        if fmt == "cursor":   # Cursor bloque l'outil si un hook de permission ne répond rien
+            print(json.dumps({"permission": "allow"}))
+        return 0
+    if fmt == "copilot":
+        sortie = {"permissionDecision": "deny", "permissionDecisionReason": RAISON_REFUS}
+    elif fmt == "gemini":
+        sortie = {"decision": "deny", "reason": RAISON_REFUS}
+    elif fmt == "cursor":
+        sortie = {"permission": "deny", "user_message": "ai-env : modification directe de la mémoire refusée.",
+                  "agent_message": RAISON_REFUS}
+    else:   # claude, codex
+        sortie = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                         "permissionDecisionReason": RAISON_REFUS}}
+    print(json.dumps(sortie, ensure_ascii=False))
+    return 0
+
+
+# --- hooks des autres assistants ---------------------------------------------------------------
+FICHIERS_HOOKS = {"claude-code": ".claude/settings.json", "copilot": ".github/hooks/ai-env.json",
+                  "gemini": ".gemini/settings.json", "cursor": ".cursor/hooks.json", "codex": ".codex/hooks.json"}
+
+
+def commande_hook(action, fmt):
+    """Commande sûre : si ai-env manque, l'assistant n'est jamais bloqué (Copilot refuse l'outil sur un échec,
+    Cursor sur une réponse vide)."""
+    repli = " || echo '{\"permission\": \"allow\"}'" if (fmt == "cursor" and action == "pretool") else " || true"
+    return f"command -v ai-env >/dev/null 2>&1 && ai-env hook {action} --format {fmt}{repli}"
+
+
+def est_notre_hook(h):
+    texte = " ".join(str(h.get(k, "")) for k in ("command", "bash", "powershell"))
+    return "ai-env hook" in texte
+
+
+def retirer_nos_hooks(hooks, imbrique):
+    """Retire nos entrées d'une table de hooks ; imbrique = groupes {matcher, hooks:[…]} (Gemini, Codex)."""
+    for evt in list(hooks):
+        liste = hooks[evt] if isinstance(hooks[evt], list) else []
+        if imbrique:
+            for g in liste:
+                g["hooks"] = [h for h in g.get("hooks", []) if not est_notre_hook(h)]
+            liste = [g for g in liste if g.get("hooks")]
+        else:
+            liste = [h for h in liste if not est_notre_hook(h)]
+        if liste:
+            hooks[evt] = liste
+        else:
+            del hooks[evt]
+
+
+def hooks_autres_assistants(ctx, cfg):
+    """Protection et rappel pour Copilot CLI, Gemini CLI, Cursor et Codex, chacun dans son fichier et son format."""
+    proteger = option_oui_non(cfg, "proteger_memoire")
+    rappel = mode_rappel(cfg)
+    rappel_ok = {"bloquer": True, "message": False, "non": False}[rappel]   # message : seulement Claude Code et Gemini
+    agents = cfg.get("agents", [])
+
+    if "copilot" in agents:   # fichier entièrement à nous
+        rel = ".github/hooks/ai-env.json"
+        hooks = {}
+        if proteger:
+            hooks["preToolUse"] = [{"type": "command", "bash": commande_hook("pretool", "copilot"), "timeoutSec": 10}]
+        if rappel_ok:
+            hooks["agentStop"] = [{"type": "command", "bash": commande_hook("stop", "copilot"), "timeoutSec": 15}]
+        if hooks:
+            ctx.ecrire_json(rel, {"version": 1, "hooks": hooks}, f"hooks de GitHub Copilot CLI dans {rel}")
+        elif ctx.chemin(rel).exists():
+            ctx.action(f"supprimer {rel}")
+            ctx.supprimer(rel)
+
+    for aid, rel, imbrique in (("gemini", ".gemini/settings.json", True), ("cursor", ".cursor/hooks.json", False),
+                               ("codex", ".codex/hooks.json", True)):
+        if aid not in agents:
+            continue
+        donnees = ctx.lire_json(rel)
+        avant = json.dumps(donnees, sort_keys=True)
+        hooks = donnees.setdefault("hooks", {})
+        retirer_nos_hooks(hooks, imbrique)
+        ajout = {}
+        if aid == "gemini":
+            rappel_gemini = rappel != "non"
+            if proteger:
+                ajout["BeforeTool"] = [{"matcher": "write_file|replace|run_shell_command", "hooks": [
+                    {"name": "ai-env-memory-guard", "type": "command", "command": commande_hook("pretool", "gemini"), "timeout": 10000}]}]
+            if rappel_gemini:
+                ajout["AfterAgent"] = [{"hooks": [
+                    {"name": "ai-env-stop-reminder", "type": "command", "command": commande_hook("stop", "gemini"), "timeout": 15000}]}]
+        elif aid == "cursor":
+            donnees.setdefault("version", 1)
+            if proteger:
+                ajout["preToolUse"] = [{"command": commande_hook("pretool", "cursor"), "timeout": 10}]
+            if rappel_ok:
+                ajout["stop"] = [{"command": commande_hook("stop", "cursor"), "timeout": 15}]
+        else:
+            if proteger:
+                ajout["PreToolUse"] = [{"matcher": "Bash|apply_patch|Edit|Write", "hooks": [
+                    {"type": "command", "command": commande_hook("pretool", "codex"), "timeout": 10}]}]
+            if rappel_ok:
+                ajout["Stop"] = [{"hooks": [{"type": "command", "command": commande_hook("stop", "codex"), "timeout": 15}]}]
+        for evt, liste in ajout.items():
+            hooks.setdefault(evt, []).extend(liste)
+        if not hooks:
+            donnees.pop("hooks")
+        if json.dumps(donnees, sort_keys=True) != avant:
+            nom = AGENTS[aid]["nom"]
+            if donnees == {} or donnees == {"version": 1}:
+                ctx.action(f"supprimer les hooks d'ai-env de {rel}")
+                ctx.supprimer(rel)
+            else:
+                ctx.ecrire_json(rel, donnees, f"hooks de {nom} dans {rel}")
+                if aid == "codex":
+                    ctx.dire("  i Codex demande d'approuver une fois les hooks du projet : dans Codex, commande /hooks.")
+                elif aid == "gemini":
+                    ctx.dire("  i Gemini CLI avertit au premier lancement (et après chaque changement) qu'il y a de nouveaux hooks de projet : les accepter.")
+
+
+# --- vérification avant commit (Git : tous les assistants) ---------------------------------------
+def chemin_hooks_git(ctx):
+    r = ctx.git("rev-parse", "--git-path", "hooks")
+    if r.returncode != 0:
+        return None
+    p = Path(r.stdout.strip())
+    return p if p.is_absolute() else ctx.dossier / p
+
+
+def texte_precommit():
+    return (f"#!/bin/sh\n{MARQUE_PRECOMMIT} (installé par ai-env init ; « git commit --no-verify » pour passer outre)\n"
+            f"if command -v ai-env >/dev/null 2>&1; then exec ai-env hook pre-commit; fi\n"
+            f"if [ -f {shlex.quote(str(ICI / 'ai-env'))} ]; then exec python3 {shlex.quote(str(ICI / 'ai-env'))} hook pre-commit; fi\n"
+            f"exit 0\n")
+
+
+def installer_precommit(ctx, cfg):
+    if not ctx.est_depot_git():
+        return
+    dossier = chemin_hooks_git(ctx)
+    if dossier is None:
+        return
+    f = dossier / "pre-commit"
+    actuel = f.read_text(encoding="utf-8") if f.exists() else ""
+    if not option_oui_non(cfg, "verifier_commit"):
+        if MARQUE_PRECOMMIT in actuel:
+            ctx.action("retirer la vérification avant commit (check_commit: false)")
+            if not ctx.essai:
+                f.unlink()
+        return
+    if actuel and MARQUE_PRECOMMIT not in actuel:
+        ctx.dire(f"  ! un hook Git pre-commit existe déjà ({f}) : ajoutez-y la ligne « ai-env hook pre-commit || exit 1 »")
+        return
+    if actuel == texte_precommit():
+        return
+    ctx.action("installer la vérification de la mémoire avant chaque commit (hook Git pre-commit, sur cette machine)")
+    if not ctx.essai:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(texte_precommit(), encoding="utf-8")
+        f.chmod(0o755)
+
+
+def cmd_hook_precommit(ctx, args):
+    """Avant un commit qui touche .ai/ : mémoire lisible, sans secret, champs obligatoires, identifiants uniques,
+    index à jour (recalculé et ajouté au commit). Code 1 = commit refusé."""
+    indexes = ctx.git("diff", "--cached", "--name-only").stdout.split()
+    if not any(f.startswith(".ai/") for f in indexes) or not ctx.chemin(CONFIG).exists():
+        return 0
+    cfg = ctx.config()
+    motifs = motifs_secrets(cfg)
+    erreurs, pb = [], []
+    tout = connaissances(ctx, ("memoire", "propose", "refuse"), erreurs=erreurs)
+    pb += [f"fichier illisible : {e}" for e in erreurs]
+    ids = {}
+    for c in tout:
+        rel = ctx.rel(c["chemin"])
+        if c["lieu"] != "refuse":
+            ids.setdefault(c.get("id"), []).append(rel)
+        if c.get("categorie") not in CATEGORIES:
+            pb.append(f"{rel} : catégorie inconnue {c.get('categorie')!r}")
+        if c.get("statut", "actif") not in STATUTS:
+            pb.append(f"{rel} : statut inconnu {c.get('statut')!r}")
+        for champ in ("id", "titre", "source"):
+            if not str(c.get(champ) or "").strip():
+                pb.append(f"{rel} : champ « {CHAMPS_EN.get(champ, champ)} » vide")
+        s_ = chercher_secret("\n".join(str(c.get(k, "")) for k in ("titre", "source", "corps")), motifs)
+        if s_:
+            pb.append(f"{rel} : secret probable ({s_})")
+    pb += [f"identifiant {i} en double : {', '.join(ch)}" for i, ch in ids.items() if len(ch) > 1]
+    if pb:
+        print("ai-env : commit refusé, la mémoire a un problème :", file=sys.stderr)
+        for p_ in dict.fromkeys(pb):
+            print(f"  - {p_}", file=sys.stderr)
+        print("Corriger, ou « git commit --no-verify » pour passer outre.", file=sys.stderr)
+        return 1
+    if ctx.lire(INDEX) != texte_index(ctx, cfg):
+        ctx.ecrire(INDEX, texte_index(ctx, cfg), None)
+        ctx.git("add", INDEX)
+        print("ai-env : index de la mémoire recalculé et ajouté au commit.", file=sys.stderr)
+    return 0
+
+
+# --- doctor --------------------------------------------------------------------------------------
+def compter_lignes(p, vus=None, profondeur=0):
+    """Lignes chargées à chaque session, imports « @fichier » compris (Claude Code)."""
+    vus = vus if vus is not None else set()
+    p = Path(p)
+    try:
+        cle = p.resolve()
+        if cle in vus or not p.is_file():
+            return 0, []
+        vus.add(cle)
+        lignes = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0, []
+    total, details = len(lignes), [(len(lignes), p)]
+    if profondeur < 4:
+        for l in lignes:
+            m = re.fullmatch(r"@(\S+)", l.strip())
+            if m:
+                cible = Path(os.path.expanduser(m.group(1)))
+                cible = cible if cible.is_absolute() else p.parent / cible
+                n, d = compter_lignes(cible, vus, profondeur + 1)
+                total += n
+                details += d
+    return total, details
+
+
+def hooks_de(fichier):
+    try:
+        d = json.loads(Path(fichier).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    res = {}
+    for evt, groupes in (d.get("hooks") or {}).items():
+        for g in groupes:
+            # la protection de la mémoire d'ai-env refuse, elle ne réécrit pas les commandes
+            if all(h.get("command") in (HOOK_PRETOOL,) for h in g.get("hooks", [])) and g.get("hooks"):
+                res.setdefault(evt, []).append("protection ai-env")
+                continue
+            res.setdefault(evt, []).append(g.get("matcher", "*") or "*")
+    return res
+
+
+def derniere_modif_git(ctx, rel):
+    r = ctx.git("log", "-1", "--format=%cs", "--", rel)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def cmd_doctor(ctx, args):
+    alertes, infos = [], []
+    print(f"Bilan de {ctx.dossier}\n")
+    if not ctx.chemin(CONFIG).exists():
+        alertes.append("ai-env n'est pas installé dans ce projet : ai-env init")
+    cfg = ctx.config()
+    local = lire_etat_local(ctx)
+
+    print("Modules")
+    for oid in cfg["modules"]:
+        o = ctx.catalogue.get(oid, {})
+        ok = present(o.get("detecter"))
+        print(f"  {'✓' if ok else '✗'} {oid}")
+        if not ok:
+            alertes.append(f"{oid} est dans {CONFIG} mais introuvable sur cette machine : ai-env module install {oid}")
+        elif oid not in local["configure"] and o.get("configurer"):
+            alertes.append(f"{oid} n'est pas encore configuré sur cette machine : ai-env module install {oid}")
+        prog = shlex.split(o["detecter"])[0] if o.get("detecter") else None
+        if ok and prog and not localiser(prog)[1]:
+            alertes.append(f"{prog} est dans ~/.local/bin, absent du PATH : les assistants ne le trouveront pas "
+                           "(ajouter export PATH=\"$HOME/.local/bin:$PATH\" à ~/.profile)")
+    if not cfg["modules"]:
+        print("  (aucun)")
+
+    print("\nConflits")
+    installes = set(cfg["modules"])
+    mcp = ctx.lire_json(".mcp.json").get("mcpServers", {})
+    for oid, o in ctx.catalogue.items():
+        if (o.get("mcp") or {}).get("nom") in mcp:
+            installes.add(oid)
+    vus = set()
+    for oid in sorted(installes):
+        for autre in ctx.catalogue.get(oid, {}).get("conflits", []):
+            if autre in installes and (autre, oid) not in vus:
+                vus.add((oid, autre))
+                alertes.append(f"{oid} et {autre} font le même travail : n'en garder qu'un")
+    print("  " + ("conflit détecté (voir alertes)" if vus else "aucun"))
+
+    print("\nAssistants")
+    for aid in cfg["agents"]:
+        a = AGENTS.get(aid)
+        if not a:
+            alertes.append(f"assistant inconnu dans {CONFIG} : {aid}")
+            continue
+        f = a["fichier"]
+        ok = a["mode"] == "natif" or (ctx.chemin(f).exists() and (a["mode"] == "mdc" or DEBUT in ctx.lire(f)))
+        fichier_hooks = FICHIERS_HOOKS.get(aid)
+        protege = None
+        if fichier_hooks and option_oui_non(cfg, "proteger_memoire") and ctx.chemin(CONFIG).exists():
+            protege = "hook pretool" in ctx.lire(fichier_hooks)
+            if not protege:
+                alertes.append(f"protection de la mémoire absente pour {a['nom']} ({fichier_hooks}) : ai-env context generate")
+        etat_hooks = "" if protege is None else ("   protection ✓" if protege else "   protection ✗")
+        print(f"  {'✓' if ok else '✗'} {a['nom']:15} {f or 'lit AGENTS.md'}{etat_hooks}")
+        if not ok:
+            alertes.append(f"instructions de {a['nom']} absentes ({f}) : ai-env context generate")
+    if DEBUT not in ctx.lire("AGENTS.md"):
+        alertes.append("AGENTS.md sans bloc ai-env : ai-env context generate")
+    if ctx.est_depot_git() and ctx.chemin(CONFIG).exists() and option_oui_non(cfg, "verifier_commit"):
+        d_hooks = chemin_hooks_git(ctx)
+        f_pc = d_hooks / "pre-commit" if d_hooks else None
+        if f_pc and MARQUE_PRECOMMIT not in (f_pc.read_text(encoding="utf-8") if f_pc.exists() else ""):
+            alertes.append("vérification avant commit absente sur cette machine : ai-env context generate")
+    chemin_cmd, dans_path = localiser("ai-env")
+    if not (chemin_cmd and dans_path):
+        alertes.append("la commande ai-env n'est pas dans le PATH : les assistants ne pourront pas l'appeler (relancer ai-env init)")
+
+    print("\nHooks par événement (projet et utilisateur)")
+    sources = {"projet": ctx.chemin(".claude/settings.json"), "local": ctx.chemin(".claude/settings.local.json"),
+               "utilisateur": Path.home() / ".claude" / "settings.json"}
+    par_evt = {}
+    for nom, f in sources.items():
+        for evt, matchers in hooks_de(f).items():
+            for m in matchers:
+                par_evt.setdefault(evt, []).append(f"{m} ({nom})")
+    for evt, liste in sorted(par_evt.items()):
+        print(f"  {evt:18} {len(liste)} : {', '.join(liste)}")
+        bash = [x for x in liste if "Bash" in x or x.startswith("*")]
+        if evt == "PreToolUse" and len(bash) > 1:
+            alertes.append("plusieurs hooks PreToolUse sur Bash : vérifier qu'un seul réécrit les commandes (rtk)")
+    if not par_evt:
+        print("  aucun dans les réglages (les hooks des plugins ne sont pas comptés)")
+
+    print("\nInstructions chargées à chaque session (Claude Code, imports compris)")
+    vus, total = set(), 0
+    for f in (ctx.chemin("CLAUDE.md"), ctx.chemin(".claude/CLAUDE.md"), Path.home() / ".claude" / "CLAUDE.md"):
+        n, details = compter_lignes(f, vus)
+        total += n
+        for k, p in details:
+            print(f"  {k:4} lignes  {ctx.rel(p)}")
+    print(f"  {total:4} lignes au total")
+    if total > SEUIL_INSTRUCTIONS:
+        alertes.append(f"plus de {SEUIL_INSTRUCTIONS} lignes d'instructions à chaque session : alléger CLAUDE.md, AGENTS.md ou l'index")
+
+    print("\nMémoire")
+    erreurs = []
+    tout = connaissances(ctx, erreurs=erreurs)
+    alertes += [f"connaissance illisible : {e}" for e in erreurs]
+    mem = [c for c in tout if c["lieu"] == "memoire"]
+    actives = [c for c in mem if c.get("statut", "actif") == "actif"]
+    props = [c for c in tout if c["lieu"] == "propose"]
+    print(f"  {len(actives)} active(s), {len(props)} en attente, {sum(1 for c in tout if c['lieu'] == 'refuse')} refusée(s)")
+    ids = {}
+    for c in mem + props:
+        ids.setdefault(c.get("id"), []).append(ctx.rel(c["chemin"]))
+    for i, chemins in ids.items():
+        if len(chemins) > 1:
+            alertes.append(f"identifiant {i} en double : {', '.join(chemins)} (renommer l'un des deux)")
+    for c in props:
+        try:
+            age = (datetime.date.today() - datetime.date.fromisoformat(str(c.get("date")))).days
+        except ValueError:
+            age = 0
+        if age > ATTENTE_MAX:
+            alertes.append(f"{c['id']} attend une relecture depuis {age} jours : ai-env memory review")
+    motifs = motifs_secrets(cfg)
+    for c in tout:
+        if chercher_secret(c.get("corps", "") + "\n" + c.get("titre", "") + "\n" + c.get("source", ""), motifs):
+            alertes.append(f"{ctx.rel(c['chemin'])} semble contenir un secret : il serait versionné")
+    for c, raison in a_revoir(ctx, actives):
+        if "n'existe plus" in raison:
+            alertes.append(f"{c['id']} : {raison} : ai-env memory review --stale")
+        else:
+            infos.append(f"{c['id']} à revoir : {raison} (ai-env memory review --stale)")
+    rappel = rappel_commits(ctx)
+    if rappel:
+        infos.append(rappel)
+    if ctx.chemin(CONFIG).exists() and ctx.lire(INDEX) != texte_index(ctx, cfg):
+        alertes.append("index de la mémoire pas à jour : ai-env context generate")
+    for i in infos:
+        print(f"  i {i}")
+
+    print("\nSecrets")
+    suspects = ("token", "secret", "password", "apikey", "api_key")
+    for rel in (".mcp.json", ".claude/settings.json"):
+        p = ctx.chemin(rel)
+        if p.exists():
+            texte = p.read_text(encoding="utf-8").lower()
+            for mot in suspects:
+                for ligne in texte.splitlines():
+                    if mot in ligne and ":" in ligne and "${" not in ligne and "{" + mot not in ligne:
+                        valeur = ligne.split(":", 1)[1].strip().strip('",')
+                        if len(valeur) > 12:
+                            alertes.append(f"{rel} semble contenir un secret ({mot}) : il serait versionné")
+                            break
+    gi = ctx.lire(".gitignore")
+    for l in (".claude/settings.local.json", ".ai/local/"):
+        if l not in gi.splitlines():
+            alertes.append(f"{l} n'est pas ignoré par git")
+    print("  " + ("à revoir (voir alertes)" if any("secret" in a or "ignoré par git" in a for a in alertes) else "rien de suspect"))
+
+    print("\nAlertes" if alertes else "\nAucune alerte.")
+    for a in dict.fromkeys(alertes):
+        print(f"  ! {a}")
+    return 1 if alertes else 0
+
+
+# --- ligne de commande -------------------------------------------------------------------------------
+def main(argv=None):
+    def options(defauts):
+        # Les sous-commandes ne doivent pas écraser une option donnée avant elles : défauts supprimés.
+        o = argparse.ArgumentParser(add_help=False)
+        d = (lambda v: v) if defauts else (lambda v: argparse.SUPPRESS)
+        o.add_argument("--dir", metavar="DIR", dest="dossier", default=d("."), help="projet (défaut : dossier courant)")
+        o.add_argument("--yes", dest="oui", action="store_true", default=d(False), help="réponses par défaut, aucune question")
+        o.add_argument("--dry-run", dest="essai", action="store_true", default=d(False), help="montrer sans rien modifier")
+        o.add_argument("--catalog", metavar="DIR", dest="catalogue", default=d(None), help="autre dossier de catalogue")
+        return o
+
+    commun = options(False)
+    p = argparse.ArgumentParser(prog="ai-env", description=__doc__.split("\n")[0], parents=[options(True)])
+    p.add_argument("--version", action="version", version=VERSION)
+    s = p.add_subparsers(dest="commande", metavar="commande")
+
+    i = s.add_parser("init", parents=[commun], help="questions puis installation")
+    i.add_argument("--profile", dest="profil", choices=PROFILS)
+    i.add_argument("--agents", help=f"assistants séparés par des virgules ({', '.join(AGENTS)})")
+    s.add_parser("doctor", parents=[commun], help="bilan complet")
+    s.add_parser("status", parents=[commun], help="résumé court")
+    s.add_parser("update", parents=[commun], help="mettre à jour ai-env puis régénérer")
+    sy = s.add_parser("sync", parents=[commun], help="commit, récupération, envoi de la mémoire")
+    sy.add_argument("--push", dest="pousser", action="store_true", help="envoyer sans demander")
+    h = s.add_parser("hook", parents=[commun], help="appelé par les hooks des assistants").add_subparsers(dest="action", metavar="action", required=True)
+    for nom_h, aide_h in (("stop", "fin de réponse d'un assistant (rappel)"), ("pretool", "avant un outil (protection de la mémoire)")):
+        hp_ = h.add_parser(nom_h, parents=[commun], help=aide_h)
+        hp_.add_argument("--format", choices=FORMATS_HOOK, default="claude", help="assistant qui appelle le hook")
+    h.add_parser("pre-commit", parents=[commun], help="avant un commit Git (vérification de la mémoire)")
+
+    m = s.add_parser("module", parents=[commun], help="modules du catalogue").add_subparsers(dest="action", metavar="action", required=True)
+    m.add_parser("list", parents=[commun], help="catalogue et état")
+    m.add_parser("install", parents=[commun], help="installer un module").add_argument("nom", metavar="name")
+    m.add_parser("remove", parents=[commun], help="retirer un module du projet").add_argument("nom", metavar="name")
+
+    c = s.add_parser("context", parents=[commun], help="instructions des assistants").add_subparsers(dest="action", metavar="action", required=True)
+    c.add_parser("generate", parents=[commun], help="régénérer AGENTS.md, fichiers des assistants et index")
+
+    me = s.add_parser("memory", parents=[commun], help="mémoire du projet").add_subparsers(dest="action", metavar="action", required=True)
+    se = me.add_parser("search", parents=[commun], help="chercher")
+    se.add_argument("mots", nargs="*", metavar="words")
+    se.add_argument("--tag", metavar="TAG", help="seulement les connaissances qui portent cette étiquette")
+    se.add_argument("--max", type=int, default=20)
+    pr = me.add_parser("propose", parents=[commun], help="proposer une connaissance")
+    pr.add_argument("--category", dest="categorie", choices=list(CATEGORIES))
+    pr.add_argument("--title", metavar="TITLE", dest="titre")
+    pr.add_argument("--source", metavar="SOURCE")
+    pr.add_argument("--text", metavar="TEXT", dest="texte", help="corps ; « - » ou absent sans terminal : lu sur l'entrée standard")
+    pr.add_argument("--files", metavar="FILES", dest="fichiers", help="fichiers concernés, séparés par des virgules")
+    pr.add_argument("--replaces", metavar="ID", dest="remplace", help="id de la connaissance que celle-ci rend périmée")
+    pr.add_argument("--tags", metavar="TAGS", help="étiquettes séparées par des virgules (ex. devis,ticket)")
+    pr.add_argument("--agent", metavar="AGENT", help="nom de l'assistant (sinon deviné)")
+    rv = me.add_parser("review", parents=[commun], help="relire les propositions")
+    rv.add_argument("--accept", dest="accepter", action="append", metavar="ID")
+    rv.add_argument("--reject", dest="refuser", action="append", metavar="ID")
+    rv.add_argument("--reason", metavar="REASON", dest="raison")
+    rv.add_argument("--no-commit", dest="sans_commit", action="store_true")
+    rv.add_argument("--category", dest="categorie", choices=list(CATEGORIES), help="relire seulement cette catégorie")
+    rv.add_argument("--stale", dest="a_revoir", action="store_true", help="connaissances dont les fichiers cités ont changé")
+    rv.add_argument("--confirm", dest="confirmer", action="append", metavar="ID", help="avec --stale : toujours vraie")
+    rv.add_argument("--archive", dest="archiver", action="append", metavar="ID", help="avec --stale : n'est plus vraie")
+    ar = me.add_parser("archive", parents=[commun], help="archiver une connaissance")
+    ar.add_argument("id")
+
+    args = p.parse_args(argv)
+    commande = args.commande or "init"
+    if commande == "init" and not hasattr(args, "profil"):
+        args.profil, args.agents = None, None
+    action = getattr(args, "action", None)
+    questions = commande == "init" or (commande == "module" and action in ("install", "remove"))
+    ctx = Contexte(args, questions=questions)
+    if not ctx.dossier.is_dir():
+        raise Erreur(f"Dossier introuvable : {ctx.dossier}")
+    table = {
+        ("init", None): cmd_init, ("doctor", None): cmd_doctor, ("status", None): cmd_status,
+        ("update", None): cmd_update, ("sync", None): cmd_sync,
+        ("module", "list"): cmd_module_list, ("module", "install"): cmd_module_install, ("module", "remove"): cmd_module_remove,
+        ("context", "generate"): cmd_context_generate, ("hook", "stop"): cmd_hook_stop,
+        ("hook", "pretool"): cmd_hook_pretool, ("hook", "pre-commit"): cmd_hook_precommit,
+        ("memory", "search"): cmd_memory_search, ("memory", "propose"): cmd_memory_propose,
+        ("memory", "review"): cmd_memory_review, ("memory", "archive"): cmd_memory_archive,
+    }
+    code = table[(commande, action)](ctx, args)
+    return code or (1 if ctx.echecs else 0)
+
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    action_hook = argv[argv.index("hook") + 1] if "hook" in argv and argv.index("hook") + 1 < len(argv) else None
+    if action_hook in ("stop", "pretool"):
+        # Un hook qui échoue bloquerait l'assistant (code 2 chez Claude, échec chez Copilot, réponse vide chez Cursor) :
+        # en cas de problème, on laisse faire.
+        try:
+            main()
+        except BaseException:
+            if action_hook == "pretool" and "cursor" in argv:
+                print(json.dumps({"permission": "allow"}))
+        sys.exit(0)
+    if action_hook == "pre-commit":
+        # Seul un vrai problème de la mémoire refuse le commit ; une panne d'ai-env le laisse passer.
+        try:
+            sys.exit(main())
+        except SystemExit:
+            raise
+        except BaseException as e:
+            print(f"ai-env : vérification avant commit impossible ({e}) ; commit autorisé.", file=sys.stderr)
+            sys.exit(0)
+    try:
+        sys.exit(main())
+    except Erreur as e:
+        print(f"Erreur : {e}", file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        print("\nInterrompu : rien d'autre n'a été modifié.")
+        sys.exit(130)

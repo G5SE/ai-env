@@ -1,0 +1,176 @@
+# ai-env
+
+Prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Copilot, Gemini) et leur donne une **mémoire commune, courte et versionnée dans Git**. Il installe aussi les outils éprouvés (rtk, CodeGraph, Context7, Jira…) sans les recoder.
+
+Script Python 3 sans dépendance, lancé dans le terminal : **il ne consomme aucun token**. Relançable sans risque. Spécification : [`docs/ai-env.md`](../docs/ai-env.md).
+
+État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 196 vérifications) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
+
+```bash
+git clone https://github.com/G5SE/ai-env.git   # une seule fois
+cd mon-projet
+python3 /chemin/vers/ai-env/ai-env/ai-env init --dry-run   # voir ce qui serait fait
+python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis installation
+```
+
+`init` propose de créer la commande `ai-env` (lien dans `~/.local/bin`) : les assistants l'appellent pour chercher et proposer des connaissances. `~/.local/bin` doit être dans le PATH.
+
+## Commandes
+
+| Commande | Effet |
+|---|---|
+| `ai-env init` | questions (profil, assistants, modules), puis création de `.ai/`, des instructions et installation des modules |
+| `ai-env doctor` | bilan complet ; code 1 s'il y a une alerte |
+| `ai-env status` | résumé : assistants, modules, connaissances, propositions en attente |
+| `ai-env update` | met à jour ai-env (`git pull` de ce dépôt), puis régénère instructions et index |
+| `ai-env module list` / `install <nom>` / `remove <nom>` | catalogue des modules ; ajout ; retrait du projet (réglages, serveur MCP, plugin, configuration de la machine) |
+| `ai-env context generate` | régénère le bloc d'`AGENTS.md`, les fichiers de chaque assistant et l'index |
+| `ai-env memory search "<mots>"` / `--tag <étiquette>` | cherche dans la mémoire, les propositions et les refus, par mots ou par étiquette |
+| `ai-env memory propose` | propose une connaissance (options, ou questions dans un terminal) |
+| `ai-env memory review` | relecture humaine : accepter, tout accepter pour une catégorie, refuser (avec raison), passer ; `--category` pour une seule catégorie |
+| `ai-env memory review --stale` | connaissances dont un fichier cité a changé : confirmer, mettre à jour, archiver |
+| `ai-env memory archive <id>` | archive une connaissance |
+| `ai-env sync` | commit de la mémoire, `git pull --rebase`, envoi seulement sur accord (`--push`) |
+| `ai-env hook stop` / `pretool` / `pre-commit` | appelés par les hooks des assistants et de Git : rappel de fin de session, protection et vérification de la mémoire |
+
+Options communes : `--dir`, `--yes` (réponses par défaut), `--dry-run` (ne change rien), `--catalog`. Pour `init` : `--profile minimal|solo|team`, `--agents claude-code,codex,…`. Pour `memory propose` : `--category`, `--title`, `--source`, `--text`, `--files`, `--tags`, `--replaces`, `--agent`.
+
+Les noms techniques (options, clés de `config.yaml`, champs des connaissances et du catalogue) sont en anglais ; les messages et la documentation sont en français. Un projet préparé avec les anciens noms français est converti par `ai-env context generate`.
+
+## Ce qu'il crée dans le projet
+
+```text
+AGENTS.md                 bloc ai-env : instructions communes à tous les assistants
+CLAUDE.md                 bloc ai-env : @AGENTS.md, @.ai/memory/index.md, @.ai/agents/claude-code.md
+.ai/config.yaml           profile, agents, validation, index, stop_reminder, protect_memory, check_commit, secrets, modules
+.ai/memory/index.md       généré : une ligne par connaissance active, seul fichier lu à chaque session
+.ai/memory/<catégorie>/   architecture, decisions, operations, experiences : un fait court par fichier
+.ai/inbox/proposed/       propositions en attente de relecture
+.ai/inbox/rejected/       refus et leur raison (un agent ne repropose pas la même chose)
+.ai/agents/<assistant>.md consignes propres à un assistant (facultatif)
+.ai/integrations/         modules installés et leurs réglages sans secret
+.ai/local/                propre à la machine, ignoré par git
+Makefile                  make test rempli si pytest, npm test, go test ou cargo test est reconnu
+```
+
+Fichiers selon les assistants : voir le tableau plus bas. Hooks : `.claude/settings.json`, `.github/hooks/ai-env.json`, `.gemini/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`. Les fichiers existants sont gardés : seuls des blocs balisés `<!-- ai-env:debut/fin -->` ou les entrées d'ai-env sont ajoutés, vos propres réglages et hooks restent.
+
+Pour Claude Code, il ajoute aussi les réglages `.claude/settings.json` (permissions, serveurs MCP pré-approuvés, plugins) et `.mcp.json`. Les secrets (jeton Jira) ne sont jamais écrits dans le projet.
+
+## La mémoire
+
+Un fichier par connaissance, avec un en-tête :
+
+```markdown
+---
+id: dec-003
+title: Zones DNS signées avec DNSSEC
+category: decisions
+status: active
+date: 2026-11-23
+agent: claude-code
+source: RFC 9364 ; discussion du 2026-11-23
+files: [named.conf]
+tags: [dnssec, zones]
+replaces: dec-001
+---
+Toutes les zones publiques sont signées.
+```
+
+Cycle : `propose` → contrôles sans token → `inbox/proposed/` → `review` par un humain → `memory/` + index + commit. Dans les catégories en validation `auto` (par défaut : opérations et expériences), la connaissance est publiée après les contrôles.
+
+Contrôles : catégorie, titre d'une ligne, **source obligatoire**, texte de 40 lignes au plus, secrets (jetons, clés, mots de passe, et motifs propres au projet : clé `secrets` de `config.yaml`), doublon d'un titre actif ou en attente, ressemblance avec un refus. Une forte ressemblance avec un refus bloque. Une ressemblance partielle avec un refus, ou un **doublon probable** (même texte sous un autre titre, ou mêmes fichiers cités et titre proche), impose une relecture humaine, même en `auto`.
+
+`replaces` passe l'ancienne connaissance en `superseded` ; `memory archive` en `archived`. Rien n'est supprimé : Git garde l'historique.
+
+Une connaissance qui cite des fichiers (`files:`) est **à revoir** quand l'un d'eux disparaît ou change (commit) après sa date : `status` et `doctor` le signalent, `memory review --a-revoir` permet de la confirmer (champ `verified:` mis à la date du jour), de la mettre à jour ou de l'archiver.
+
+Pour tous les assistants, `status`, `sync` et `doctor` rappellent quand 5 commits hors `.ai/` ont été faits depuis la dernière connaissance.
+
+Les **étiquettes** (`tags:`, posées avec `memory propose --tags devis,ticket`) regroupent les connaissances d'un même sujet, au-delà des quatre catégories : `memory search --tag devis` les rend toutes, et l'index les affiche (`#devis`). Elles sont choisies par vous ou par l'assistant (en reprenant les existantes) : minuscules, sans espace.
+
+L'index tient dans `index.max_lines` (150 par défaut, environ 3 000 tokens) : au-delà, chaque catégorie ne montre que ses entrées les plus récentes et renvoie à `memory search`.
+
+### Ce qui est pris en charge, assistant par assistant
+
+| Assistant | Instructions | Protection de la mémoire | Rappel de fin de session | Vérification avant commit | À faire de votre côté |
+|---|---|---|---|---|---|
+| Claude Code | `CLAUDE.md` (importe `AGENTS.md` et l'index) | oui | oui (`block` ou `message`) | oui | accepter une fois la confiance du dossier ; le rappel s'affiche « stop hook problem », c'est voulu |
+| GitHub Copilot CLI | `.github/copilot-instructions.md` → `AGENTS.md` | oui | oui (`block`) | oui | rien |
+| Gemini CLI | `GEMINI.md` → `AGENTS.md` | oui | oui (`block` ou `message`) | oui | accepter les hooks du projet quand Gemini le demande (premier lancement, puis après une mise à jour d'ai-env) |
+| Cursor | `.cursor/rules/ai-env.mdc` → `AGENTS.md` | oui | oui (`block`) | oui | rien (le dossier doit être de confiance, comme pour tout hook de projet) |
+| Codex | `AGENTS.md` | oui | oui (`block`) | oui | approuver une fois les hooks du projet : commande `/hooks` dans Codex |
+
+En mode `message`, seuls Claude Code et Gemini CLI peuvent afficher le rappel à vous seul : Copilot, Cursor et Codex n'en reçoivent pas.
+
+Claude Code est essayé en vrai ; les hooks de Copilot CLI, Gemini CLI, Cursor et Codex suivent leur documentation officielle (novembre 2026) mais n'ont pas encore été essayés avec ces assistants.
+
+### Rappel de fin de session
+
+Les assistants ne proposent pas spontanément ce qu'ils apprennent (essai du 2026-11-23). ai-env installe donc, pour chaque assistant, un hook de fin de réponse : si la session a modifié des fichiers (hors `.ai/`) sans rien proposer à la mémoire, il le rappelle **une fois par session**, sans appel au modèle. Réglage `stop_reminder` dans `config.yaml` :
+
+- `block` (défaut, choisi après l'essai) : l'assistant doit répondre au rappel avant de s'arrêter (un tour de plus, environ 0,001 $ avec Haiku) ; il propose ou dit que rien n'est à garder.
+- `message` : un message pour vous seulement (Claude Code, Gemini CLI) ; à vous de demander « propose à la mémoire ce que tu as appris ».
+- `off` : pas de rappel.
+
+### Garde-fous
+
+Les contrôles de `memory propose` (source, secrets, doublons, relecture) ne servent que si l'on passe par lui. Deux garde-fous empêchent de les contourner :
+
+- **Protection de la mémoire** : un hook placé avant chaque outil refuse toute modification directe de `.ai/memory/` et `.ai/inbox/` (édition de fichier, patch, ou commande shell qui y écrit) et indique `ai-env memory propose`. La lecture reste libre. Réglage `protect_memory: true|false`.
+- **Vérification avant commit (tous les assistants, par Git)** : un hook Git `pre-commit`, installé sur la machine, vérifie un commit qui touche `.ai/` : fichiers lisibles, champs obligatoires (id, titre, source), catégorie et statut valides, pas de secret, identifiants uniques. En cas de problème le commit est refusé avec la liste ; un index pas à jour est recalculé et ajouté au commit. `git commit --no-verify` passe outre. Un hook `pre-commit` déjà présent est gardé : ai-env indique la ligne à y ajouter. Réglage `check_commit: true|false`.
+
+Les hooks ne bloquent jamais un assistant par erreur : si ai-env est absent ou en panne, l'outil ou le commit passe.
+
+`sync` gère le travail à plusieurs : l'index en conflit est recalculé au lieu d'être fusionné, et une connaissance locale qui reprend un identifiant déjà créé ailleurs est renumérotée.
+
+## Le catalogue des modules
+
+Un module = un fichier dans `catalog/`. Tous les champs sauf les cinq premiers sont facultatifs et se combinent.
+
+| Champ | Rôle |
+|---|---|
+| `id`, `name`, `description`, `type`, `question` | obligatoires ; `type` : binaire, mcp, plugin, skill, hook, reglage |
+| `order`, `profiles` | ordre de passage ; profils où le module est proposé par défaut (vide = au choix) |
+| `conflicts` | modules qui font le même travail : un seul des deux est installé |
+| `detect`, `install` (`linux`, `mac`, `windows`), `install_help` | binaire : test de présence (PATH et `~/.local/bin`), puis commande d'installation |
+| `configure`, `gitignore` | commandes lancées une fois par machine ; lignes ajoutées à .gitignore |
+| `uninstall` | commandes qui annulent `configure` sur la machine, proposées par `module remove` (rtk : `rtk init -g --uninstall`) |
+| `telemetry` (`info`, `disable`) | signalée à l'installation ; `disable` est proposé |
+| `settings` | fusionné dans `.claude/settings.json` |
+| `mcp` (`name`, `scope` project ou local, `config`) | serveur MCP ; `{CLE}` est remplacé par une valeur demandée |
+| `ask` (`key`, `question`, `secret`) | valeurs à demander (adresse, jeton) |
+| `plugin` (`name`, `marketplace`, `source`) | plugin Claude Code activé pour le projet |
+| `global_scope`, `after`, `source` | avertissement si le module touche à tous les projets ; étape à faire ensuite ; page du module |
+
+Les commandes des modules sont lancées sans entrée clavier : les questions des outils tiers (« Patch settings.json? », télémétrie) prennent leur réponse par défaut.
+
+| Module | Profils par défaut | Ce que fait ai-env |
+|---|---|---|
+| permissions-base | tous | interdit `.env`, `secrets/`, `*.pem`, `*.key` ; autorise make, git status/diff/log, rtk |
+| rtk | tous | installe, puis `rtk init -g --auto-patch` (hook global, signalé) |
+| CodeGraph | solo, team | installe, serveur MCP, permissions, `codegraph init`, propose de couper sa télémétrie |
+| Serena | au choix | exclu si CodeGraph est choisi (et inversement) |
+| Context7 | au choix | serveur MCP http |
+| Jira Cloud | au choix | serveur officiel Atlassian, connexion ensuite avec `/mcp` |
+| Jira d'entreprise | au choix | adresse et jeton demandés, serveur `mcp-atlassian` en portée locale |
+| GitHub (gh) | team | vérifie gh et `gh auth status`, autorise les lectures de PR et tickets |
+
+Profils : **minimal** = permissions + rtk ; **solo** = + CodeGraph ; **team** = + GitHub.
+
+## Bilan : `ai-env doctor`
+
+Modules présents et configurés sur cette machine, programme installé dans `~/.local/bin` mais absent du PATH, conflits, instructions et protection de chaque assistant, commande `ai-env` accessible, vérification avant commit installée sur cette machine, hooks par événement (alerte si deux hooks PreToolUse visent Bash), lignes chargées à chaque session par Claude Code (imports compris, alerte au-delà de 200), mémoire (fichiers illisibles, identifiants en double, propositions en attente depuis plus de 14 jours, secrets, fichiers cités disparus ou modifiés depuis, index pas à jour), secrets dans `.mcp.json` et `.claude/settings.json`, fichiers locaux non ignorés par git.
+
+## Reprise d'un projet préparé par flow-setup
+
+`init` reprend le profil et les outils de `.workflow/environnement.json`, retire l'ancien bloc `flow-setup` de `CLAUDE.md` et propose d'importer `docs/architecture.md` (une connaissance d'architecture par section `##` remplie). `.workflow/` n'est pas touché.
+
+## Limites connues (0.1)
+
+- Réglages et serveurs MCP écrits pour Claude Code seulement ; les autres assistants reçoivent les instructions et la mémoire.
+- Pas encore de serveur MCP pour la mémoire : les assistants passent par la commande `ai-env`.
+- Testé sous Linux. macOS probable ; Windows non testé (le lien `ai-env` n'y est pas créé).
+- Les hooks apportés par les plugins ne sont pas comptés par `doctor`.
+- Claude Code n'applique les permissions de `.claude/settings.json` qu'après avoir accepté une fois la confiance du dossier (session interactive) : avant, les commandes autorisées par ai-env sont redemandées.
+- Gemini CLI a été remplacé par Antigravity CLI en juin 2026 (d'après sa documentation) : ai-env vise encore Gemini CLI.

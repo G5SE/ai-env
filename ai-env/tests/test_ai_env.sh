@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Tests d'ai-env (installation, modules, assistants, doctor) avec un catalogue factice : HOME isolé, rien d'installé pour de vrai.
+set -u
+ICI="$(cd "$(dirname "$0")/.." && pwd)"
+AE="$ICI/ai-env"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
+ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"   # la commande ai-env est connue, comme après init
+ECHECS=0
+ok()  { echo "  ok   $1"; }
+ko()  { echo "  ÉCHEC $1"; ECHECS=$((ECHECS+1)); }
+verifie() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
+json() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); $2" "$1"; }
+
+CAT="$T/catalogue"; mkdir -p "$CAT"
+cat > "$CAT/a-reglage.json" <<EOF
+{"id":"t-reglage","name":"Réglage","description":"d","type":"reglage","order":1,"profiles":["minimal","solo"],"question":"?",
+ "settings":{"permissions":{"allow":["Bash(make *)"],"deny":["Read(./.env)"]}}}
+EOF
+cat > "$CAT/b-binaire.json" <<EOF
+{"id":"t-binaire","name":"Binaire","description":"d","type":"binaire","order":2,"profiles":["solo"],"question":"?",
+ "detect":"test -f $T/bin-installe","install":{"linux":"touch $T/bin-installe","mac":"touch $T/bin-installe","windows":"touch $T/bin-installe"},
+ "configure":["echo configure >> cfg.txt"],"gitignore":[".tbin/"],"uninstall":["echo retire >> ret.txt"],
+ "telemetry":{"info":"statistiques factices","disable":"echo off >> tel.txt"}}
+EOF
+cat > "$CAT/c-mcp.json" <<EOF
+{"id":"t-mcp","name":"MCP","description":"d","type":"mcp","order":3,"profiles":["solo"],"question":"?","conflicts":["t-rival"],
+ "mcp":{"name":"tmcp","scope":"project","config":{"type":"http","url":"https://exemple.test/mcp"}}}
+EOF
+cat > "$CAT/d-rival.json" <<EOF
+{"id":"t-rival","name":"Rival","description":"d","type":"mcp","order":4,"profiles":["solo"],"question":"?","conflicts":["t-mcp"],
+ "mcp":{"name":"trival","scope":"project","config":{"type":"http","url":"https://rival.test/mcp"}}}
+EOF
+cat > "$CAT/e-plugin.json" <<EOF
+{"id":"t-plugin","name":"Plugin","description":"d","type":"plugin","order":5,"profiles":[],"question":"?",
+ "settings":{"permissions":{"allow":["Bash(make *)","Bash(plugin *)"]}},
+ "plugin":{"name":"flow","marketplace":"flow-outils","source":{"source":"github","repo":"G5SE/flow"}}}
+EOF
+cat > "$CAT/f-local.json" <<EOF
+{"id":"t-local","name":"Local","description":"d","type":"mcp","order":6,"profiles":["solo"],"question":"?",
+ "ask":[{"key":"URL","question":"Adresse"},{"key":"JETON","question":"Jeton","secret":true}],
+ "mcp":{"name":"tlocal","scope":"local","config":{"type":"stdio","command":"x","env":{"URL":"{URL}","JETON":"{JETON}"}}}}
+EOF
+
+P="$T/projet"; mkdir -p "$P/.claude"
+printf '# Mon projet\nRègle existante.\n' > "$P/CLAUDE.md"
+echo '{"model":"sonnet","permissions":{"allow":["Bash(npm test)"]}}' > "$P/.claude/settings.json"
+printf 'def test_un():\n    assert True\n' > "$P/test_un.py"
+run() { python3 "$AE" --dir "$P" --catalog "$CAT" "$@"; }
+
+echo "Essai : rien ne change"
+avant="$(cd "$P" && find . -type f | sort | xargs md5sum)"
+run --yes --dry-run init > "$T/essai.txt"
+apres="$(cd "$P" && find . -type f | sort | xargs md5sum)"
+verifie "aucun fichier modifié en essai (options avant la commande)" '[ "$avant" = "$apres" ] && [ ! -f "$T/bin-installe" ]'
+verifie "l'essai annonce l'installation" 'grep -q "installer Binaire" "$T/essai.txt"'
+
+echo "init : profil solo, deux assistants"
+run init --yes --profile solo --agents claude-code,codex > "$T/run1.txt"; code=$?
+verifie "code de sortie 0" '[ $code -eq 0 ]'
+verifie "arborescence .ai/ créée" 'for d in memory/architecture memory/decisions memory/operations memory/experiences inbox/proposed inbox/rejected agents integrations local; do [ -d "$P/.ai/$d" ] || exit 1; done'
+verifie "config.yaml : profil, assistants et modules" 'grep -qx "profile: solo" "$P/.ai/config.yaml" && grep -q "^agents: \[claude-code, codex\] " "$P/.ai/config.yaml" && grep -qx "modules: \[t-reglage, t-binaire, t-mcp\]" "$P/.ai/config.yaml"'
+verifie "binaire installé puis configuré" '[ -f "$T/bin-installe" ] && grep -q configure "$P/cfg.txt"'
+verifie "télémétrie signalée puis désactivée" 'grep -q "Télémétrie : statistiques factices" "$T/run1.txt" && grep -q off "$P/tel.txt"'
+verifie "réglages existants gardés" 'json "$P/.claude/settings.json" "assert d[\"model\"]==\"sonnet\"; a=d[\"permissions\"][\"allow\"]; assert \"Bash(npm test)\" in a and \"Bash(make *)\" in a and \"Bash(ai-env memory search*)\" in a; assert \"Read(./.env)\" in d[\"permissions\"][\"deny\"]"'
+verifie "MCP projet écrit et approuvé" 'json "$P/.mcp.json" "assert \"tmcp\" in d[\"mcpServers\"]" && json "$P/.claude/settings.json" "assert d[\"enabledMcpjsonServers\"]==[\"tmcp\"]"'
+verifie "module en conflit écarté" '! grep -q trival "$P/.mcp.json" && grep -q "incompatible avec t-mcp" "$T/run1.txt"'
+verifie "module au choix non installé par défaut" '! grep -q enabledPlugins "$P/.claude/settings.json"'
+verifie "valeur manquante : module sauté avec la commande à relancer" 'grep -q "ai-env module install t-local" "$T/run1.txt"'
+verifie "AGENTS.md : bloc ai-env" 'grep -q "ai-env:debut" "$P/AGENTS.md" && grep -q "ai-env memory propose" "$P/AGENTS.md"'
+verifie "CLAUDE.md : importe AGENTS.md, l'index et ses consignes ; texte d'origine gardé" 'head -4 "$P/CLAUDE.md" | grep -qx "@AGENTS.md" && grep -qx "@.ai/memory/index.md" "$P/CLAUDE.md" && grep -qx "@.ai/agents/claude-code.md" "$P/CLAUDE.md" && grep -q "Règle existante" "$P/CLAUDE.md"'
+verifie "consignes Claude : instructions de résumé" 'grep -q "Compact instructions" "$P/.ai/agents/claude-code.md"'
+verifie "codex : rien à générer, il lit AGENTS.md" '[ -f "$P/.ai/agents/codex.md" ] && [ ! -e "$P/.cursor" ] && [ ! -e "$P/GEMINI.md" ]'
+verifie "index de la mémoire créé" 'grep -q "mémoire vide" "$P/.ai/memory/index.md"'
+verifie "Makefile : make test reconnu (pytest)" 'grep -q "python3 -m pytest -q" "$P/Makefile"'
+verifie ".gitignore : local, réglages locaux, dossier du module" 'grep -qx ".ai/local/" "$P/.gitignore" && grep -qx ".claude/settings.local.json" "$P/.gitignore" && grep -qx ".tbin/" "$P/.gitignore"'
+verifie "modules enregistrés (versionné) et configurés (machine)" '[ -f "$P/.ai/integrations/t-binaire.json" ] && json "$P/.ai/local/etat.json" "assert \"t-binaire\" in d[\"configure\"]"'
+
+echo "Relance : idempotente"
+avant="$(cd "$P" && find . -type f ! -name cfg.txt | sort | xargs md5sum)"
+run init --yes > "$T/run2.txt"
+apres="$(cd "$P" && find . -type f ! -name cfg.txt | sort | xargs md5sum)"
+verifie "aucun fichier changé à la relance" '[ "$avant" = "$apres" ]'
+verifie "binaire reconnu comme déjà installé" 'grep -q "déjà installé" "$T/run2.txt"'
+verifie "configuration pas relancée" '[ "$(grep -c configure "$P/cfg.txt")" = 1 ]'
+verifie "profil repris de config.yaml" 'grep -q "Profil : solo" "$T/run2.txt"'
+
+echo "Blocs mis à jour sur place"
+python3 - "$P/AGENTS.md" <<'EOF'
+import sys; p=sys.argv[1]; s=open(p).read()
+a=s.index("<!-- ai-env:debut -->"); b=s.index("<!-- ai-env:fin -->")
+open(p,"w").write("Avant le bloc.\n"+s[:a]+"<!-- ai-env:debut -->\nANCIEN\n"+s[b:]+"Après le bloc.\n")
+EOF
+run context generate > /dev/null
+verifie "ancien bloc remplacé, texte autour gardé" '! grep -q ANCIEN "$P/AGENTS.md" && grep -q "Avant le bloc" "$P/AGENTS.md" && grep -q "Après le bloc" "$P/AGENTS.md"'
+
+echo "Autres assistants"
+run init --yes --agents claude-code,codex,cursor,copilot,gemini > /dev/null
+verifie "Cursor : règle .mdc toujours appliquée" 'grep -q "alwaysApply: true" "$P/.cursor/rules/ai-env.mdc" && grep -q AGENTS.md "$P/.cursor/rules/ai-env.mdc"'
+verifie "Copilot et Gemini : bloc qui renvoie à AGENTS.md" 'grep -q "ai-env:debut" "$P/.github/copilot-instructions.md" && grep -q "AGENTS.md" "$P/GEMINI.md"'
+echo "Consigne propre à Gemini." >> "$P/.ai/agents/gemini.md"
+run context generate > /dev/null
+verifie "consignes propres citées seulement quand elles ont du contenu" 'grep -q ".ai/agents/gemini.md" "$P/GEMINI.md" && ! grep -q ".ai/agents/copilot.md" "$P/.github/copilot-instructions.md"'
+run init --yes --agents claude-code,inconnu > "$T/inc.txt" 2>&1; code=$?
+verifie "assistant inconnu refusé" '[ $code -eq 2 ] && grep -q "Assistant inconnu" "$T/inc.txt"'
+
+echo "module"
+run --yes module install t-plugin > /dev/null
+verifie "plugin activé avec sa marketplace, ajouté à config.yaml" 'json "$P/.claude/settings.json" "assert d[\"enabledPlugins\"][\"flow@flow-outils\"] is True" && grep -q "t-plugin" "$P/.ai/config.yaml"'
+run --yes module install t-rival > "$T/rival.txt" 2>&1; code=$?
+verifie "install refuse un module en conflit" '[ $code -ne 0 ] && grep -q "incompatible" "$T/rival.txt"'
+run --yes module install inconnu > /dev/null 2>&1; code=$?
+verifie "install refuse un module inconnu" '[ $code -ne 0 ]'
+run module list > "$T/list.txt"
+verifie "list montre les installés et les autres" 'grep -q "t-mcp.*installé" "$T/list.txt" && grep -q "t-rival.*-$" "$T/list.txt"'
+
+echo "module remove"
+run --yes module remove t-plugin > "$T/rm1.txt"; code=$?
+verifie "plugin retiré : activation, marketplace, permission propre" '[ $code -eq 0 ] && json "$P/.claude/settings.json" "assert \"enabledPlugins\" not in d and \"extraKnownMarketplaces\" not in d; a=d[\"permissions\"][\"allow\"]; assert \"Bash(plugin *)\" not in a"'
+verifie "permission partagée avec un autre module gardée" 'json "$P/.claude/settings.json" "assert \"Bash(make *)\" in d[\"permissions\"][\"allow\"]"'
+verifie "retiré de config.yaml et de .ai/integrations" '! grep -q "t-plugin" "$P/.ai/config.yaml" && [ ! -f "$P/.ai/integrations/t-plugin.json" ]'
+cp -r "$P" "$T/projet-sauve"
+run --yes module remove t-binaire > "$T/rm2.txt"
+verifie "configuration de la machine annulée, programme et fichiers locaux signalés" 'grep -q retire "$P/ret.txt" && grep -q "Le programme reste installé" "$T/rm2.txt" && grep -q "Fichiers locaux du module.*\.tbin/" "$T/rm2.txt"'
+run --yes module remove t-mcp > /dev/null
+verifie "serveur MCP retiré de .mcp.json et de l'approbation" 'json "$P/.mcp.json" "assert \"tmcp\" not in d[\"mcpServers\"]" && ! grep -q "\"tmcp\"" "$P/.claude/settings.json"'
+run --yes module remove t-rival > "$T/rm3.txt" 2>&1; code=$?
+verifie "retirer un module absent : erreur claire" '[ $code -eq 2 ] && grep -q "pas installé dans ce projet" "$T/rm3.txt"'
+run module remove t-reglage < /dev/null > "$T/rm4.txt" 2>&1; code=$?
+verifie "sans terminal ni --yes : refus" '[ $code -ne 0 ] && grep -q -- "--yes" "$T/rm4.txt"'
+rm -rf "$P"; mv "$T/projet-sauve" "$P"; touch "$T/bin-installe"
+
+echo "doctor"
+run doctor > "$T/doc1.txt"; code=$?
+verifie "doctor sans alerte sur un projet propre" '[ $code -eq 0 ] && grep -q "Aucune alerte" "$T/doc1.txt"'
+verifie "doctor compte les imports de CLAUDE.md" 'grep -q "lignes  AGENTS.md" "$T/doc1.txt" && grep -q "lignes  .ai/memory/index.md" "$T/doc1.txt"'
+python3 - "$P/.mcp.json" <<'EOF'
+import json,sys; p=sys.argv[1]; m=json.load(open(p))
+m["mcpServers"]["trival"]={"type":"http","url":"https://rival.test/mcp","env":{"API_TOKEN":"abcdefghijklmnopqrstuvwxyz"}}
+json.dump(m,open(p,"w"),indent=2)
+EOF
+mkdir -p "$HOME/.claude"
+echo '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"}]}]}}' > "$HOME/.claude/settings.json"
+python3 -c "
+import json; p='$P/.claude/settings.json'; d=json.load(open(p))
+d['hooks']={'PreToolUse':[{'matcher':'Bash','hooks':[{'type':'command','command':'autre'}]}]}
+json.dump(d,open(p,'w'),indent=2)"
+seq 1 250 | sed 's/^/ligne /' > "$HOME/.claude/CLAUDE.md"
+rm -f "$T/bin-installe"
+run doctor > "$T/doc2.txt"; code=$?
+verifie "doctor : code 1 quand il y a des alertes" '[ $code -eq 1 ]'
+verifie "doctor : conflit signalé" 'grep -q "t-mcp et t-rival" "$T/doc2.txt"'
+verifie "doctor : secret versionné signalé" 'grep -q "semble contenir un secret" "$T/doc2.txt"'
+verifie "doctor : deux hooks Bash signalés" 'grep -q "plusieurs hooks PreToolUse sur Bash" "$T/doc2.txt"'
+verifie "doctor : trop d'instructions signalé" 'grep -q "lignes d.instructions" "$T/doc2.txt"'
+verifie "doctor : module disparu signalé" 'grep -q "t-binaire est dans .ai/config.yaml mais introuvable" "$T/doc2.txt"'
+
+echo "Programme dans ~/.local/bin hors du PATH"
+P6="$T/projet6"; mkdir -p "$P6" "$HOME/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$HOME/.local/bin/outil-cache"; chmod +x "$HOME/.local/bin/outil-cache"
+CATL="$T/catalogue-local"; mkdir -p "$CATL"
+echo '{"id":"cache","name":"Caché","description":"d","type":"binaire","question":"?","profiles":["solo"],"detect":"outil-cache --version","install":{"linux":"false"}}' > "$CATL/cache.json"
+python3 "$AE" --dir "$P6" --catalog "$CATL" init --yes > "$T/cache1.txt"
+python3 "$AE" --dir "$P6" --catalog "$CATL" doctor > "$T/cache2.txt"
+verifie "détecté dans ~/.local/bin (pas de réinstallation)" 'grep -q "déjà installé" "$T/cache1.txt"'
+verifie "doctor signale le PATH" 'grep -q "outil-cache est dans ~/.local/bin, absent du PATH" "$T/cache2.txt"'
+
+echo "Reprise d'un projet flow-setup"
+P7="$T/projet7"; mkdir -p "$P7/.workflow" "$P7/docs"
+printf '# Projet\n\n<!-- flow-setup:debut -->\nANCIEN BLOC\n<!-- flow-setup:fin -->\nFin.\n' > "$P7/CLAUDE.md"
+echo '{"outils":{"t-reglage":{"date":"2026-11-01","valeurs":{}},"t-mcp":{"date":"2026-11-01","valeurs":{}}},"profil":"minimal"}' > "$P7/.workflow/environnement.json"
+printf '# Architecture\n\n## En bref\nUn serveur DNS.\n\n## Modules\n(à rédiger)\n\n## Flux\nLes requêtes passent par named.\n' > "$P7/docs/architecture.md"
+python3 "$AE" --dir "$P7" --catalog "$CAT" init --yes > "$T/rep.txt"
+verifie "profil et modules repris" 'grep -qx "profile: minimal" "$P7/.ai/config.yaml" && grep -q "t-mcp" "$P7/.ai/config.yaml"'
+verifie "ancien bloc flow-setup retiré, texte gardé" '! grep -q "ANCIEN BLOC" "$P7/CLAUDE.md" && grep -q "Fin." "$P7/CLAUDE.md"'
+verifie "architecture.md importée : une connaissance par section remplie" '[ "$(ls "$P7/.ai/memory/architecture/" | grep -c "^arc-")" = 2 ] && grep -q "arc-002 Flux" "$P7/.ai/memory/index.md"'
+
+echo "Erreurs"
+P3="$T/projet3"; mkdir -p "$P3/.claude"; echo '{ cassé' > "$P3/.claude/settings.json"
+python3 "$AE" --dir "$P3" --catalog "$CAT" init --yes --profile minimal > "$T/err.txt" 2>&1; code=$?
+verifie "settings.json invalide : arrêt clair, fichier intact" '[ $code -ne 0 ] && grep -q "pas un JSON valide" "$T/err.txt" && grep -q cassé "$P3/.claude/settings.json"'
+python3 "$AE" --dir "$P3" --catalog "$CAT" init --profile minimal < /dev/null > "$T/tty.txt" 2>&1; code=$?
+verifie "sans terminal ni --yes : refus explicite" '[ $code -ne 0 ] && grep -q -- "--yes" "$T/tty.txt"'
+P8="$T/projet8"; mkdir -p "$P8/.ai"; printf 'agents:\n  - claude-code\n' > "$P8/.ai/config.yaml"
+python3 "$AE" --dir "$P8" status > "$T/yaml.txt" 2>&1; code=$?
+verifie "config.yaml hors format simple : ligne indiquée" '[ $code -eq 2 ] && grep -q "config.yaml, ligne 2" "$T/yaml.txt"'
+
+echo "Commande qui échoue : signalée, code 1"
+CATF="$T/catalogue-faux"; mkdir -p "$CATF"; cp "$ICI/catalog/permissions-base.json" "$CATF/"
+echo '{"id":"faux","name":"faux","description":"d","type":"binaire","question":"q","profiles":["solo"],"detect":"faux-prog --v","install":{"linux":"true"},"configure":["commande-inexistante-xyz"]}' > "$CATF/faux.json"
+P5="$T/projet5"; mkdir -p "$P5"
+python3 "$AE" --dir "$P5" --catalog "$CATF" init --yes --profile solo > "$T/echec.txt" 2>&1; code=$?
+verifie "échec : code 1, ✗ et liste finale" '[ $code -eq 1 ] && grep -q "✗ exécuter : commande-inexistante-xyz" "$T/echec.txt" && grep -q "à relancer à la main" "$T/echec.txt"'
+verifie "échec : module pas marqué configuré" '! json "$P5/.ai/local/etat.json" "assert \"faux\" in d[\"configure\"]" 2>/dev/null'
+
+echo "Vrai catalogue : chaque fiche se charge, essai complet"
+P4="$T/projet4"; mkdir -p "$P4"
+python3 "$AE" --dir "$P4" init --yes --dry-run --profile team > "$T/vrai.txt" 2>&1; code=$?
+verifie "essai sur le vrai catalogue" '[ $code -eq 0 ] && grep -q "permissions-base" "$T/vrai.txt" && [ -z "$(ls -A "$P4")" ]'
+verifie "Serena écartée car CodeGraph est choisi" '! grep -q "^Serena" "$T/vrai.txt"'
+python3 "$AE" --dir "$P" update --dry-run > "$T/maj.txt" 2>&1
+verifie "update --dry-run : annonce la mise à jour sans rien faire" 'grep -q "git pull --ff-only" "$T/maj.txt"'
+
+echo
+if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

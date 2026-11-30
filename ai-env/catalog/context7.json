@@ -1,0 +1,18 @@
+{
+  "id": "context7",
+  "name": "Context7",
+  "description": "Documentation à jour des bibliothèques, au lieu de chercher sur le web",
+  "type": "mcp",
+  "order": 40,
+  "profiles": [],
+  "source": "https://github.com/upstash/context7",
+  "question": "Ajouter Context7 (documentation des bibliothèques) ?",
+  "mcp": {
+    "name": "context7",
+    "scope": "project",
+    "config": {
+      "type": "http",
+      "url": "https://mcp.context7.com/mcp"
+    }
+  }
+}

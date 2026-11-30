@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Tests des hooks d'ai-env pour Copilot CLI, Gemini CLI, Cursor et Codex (formats tirés de leur documentation officielle).
+set -u
+ICI="$(cd "$(dirname "$0")/.." && pwd)"
+AE="$ICI/ai-env"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
+ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@exemple.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@exemple.invalid
+unset CLAUDECODE AI_ENV_AGENT
+ECHECS=0
+ok()  { echo "  ok   $1"; }
+ko()  { echo "  ÉCHEC $1"; ECHECS=$((ECHECS+1)); }
+verifie() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
+json() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); $2" "$1"; }
+
+CAT="$T/catalogue"; mkdir -p "$CAT"
+P="$T/projet"; mkdir -p "$P/.cursor" "$P/.gemini"
+git -C "$P" init -q -b main
+echo '{"version": 1, "hooks": {"afterFileEdit": [{"command": ".cursor/hooks/format.sh"}]}}' > "$P/.cursor/hooks.json"
+echo '{"theme": "sombre", "hooks": {"BeforeTool": [{"matcher": "write_file", "hooks": [{"name": "perso", "type": "command", "command": "perso.sh"}]}]}}' > "$P/.gemini/settings.json"
+ae() { python3 "$AE" --dir "$P" --catalog "$CAT" "$@" < /dev/null; }
+
+echo "init avec les cinq assistants"
+ae init --yes --agents claude-code,copilot,gemini,cursor,codex > "$T/init.txt"; code=$?
+verifie "code 0" '[ $code -eq 0 ]'
+verifie "Copilot : .github/hooks/ai-env.json (version 1, preToolUse et agentStop)" 'json "$P/.github/hooks/ai-env.json" "assert d[\"version\"]==1; h=d[\"hooks\"]; assert \"--format copilot\" in h[\"preToolUse\"][0][\"bash\"] and \"hook stop\" in h[\"agentStop\"][0][\"bash\"]"'
+verifie "Gemini : BeforeTool et AfterAgent ajoutés, réglages et hook existants gardés" 'json "$P/.gemini/settings.json" "assert d[\"theme\"]==\"sombre\"; b=d[\"hooks\"][\"BeforeTool\"]; assert any(h[\"name\"]==\"perso\" for g in b for h in g[\"hooks\"]); assert any(\"--format gemini\" in h[\"command\"] for g in b for h in g[\"hooks\"]); assert d[\"hooks\"][\"AfterAgent\"]"'
+verifie "Cursor : preToolUse et stop ajoutés, afterFileEdit existant gardé" 'json "$P/.cursor/hooks.json" "h=d[\"hooks\"]; assert h[\"afterFileEdit\"][0][\"command\"]==\".cursor/hooks/format.sh\"; assert \"--format cursor\" in h[\"preToolUse\"][0][\"command\"] and h[\"stop\"]"'
+verifie "Codex : .codex/hooks.json (PreToolUse avec apply_patch, Stop)" 'json "$P/.codex/hooks.json" "h=d[\"hooks\"]; assert \"apply_patch\" in h[\"PreToolUse\"][0][\"matcher\"]; assert \"--format codex\" in h[\"Stop\"][0][\"hooks\"][0][\"command\"]"'
+verifie "impact utilisateur signalé : approbation dans Codex, avertissement de Gemini" 'grep -q "Codex demande d.approuver" "$T/init.txt" && grep -q "Gemini CLI avertit" "$T/init.txt"'
+avant="$(cd "$P" && find .github .gemini .cursor .codex .claude -type f | sort | xargs md5sum)"
+ae init --yes > "$T/init2.txt"
+apres="$(cd "$P" && find .github .gemini .cursor .codex .claude -type f | sort | xargs md5sum)"
+verifie "relance : rien ne change, pas de doublon, pas de nouvel avertissement" '[ "$avant" = "$apres" ] && ! grep -q "Codex demande" "$T/init2.txt"'
+git -C "$P" add -A && git -C "$P" commit -qm init
+ae doctor > "$T/doc.txt"
+verifie "doctor : protection vue pour chaque assistant" '[ "$(grep -c "protection ✓" "$T/doc.txt")" = 5 ]'
+
+echo "Protection de la mémoire : chaque format"
+pre() { printf '%s' "$2" | python3 "$AE" --dir "$P" hook pretool --format "$1"; }
+verifie "Copilot (camelCase, toolArgs en texte JSON) : edit dans .ai/memory refusé" 'pre copilot "{\"toolName\":\"edit\",\"toolArgs\":\"{\\\"path\\\":\\\".ai/memory/decisions/a.md\\\"}\"}" | grep -q "\"permissionDecision\": \"deny\""'
+verifie "Copilot : bash qui écrit dans .ai/inbox refusé, view autorisé" 'pre copilot "{\"toolName\":\"bash\",\"toolArgs\":\"{\\\"command\\\":\\\"echo x > .ai/inbox/proposed/a.md\\\"}\"}" | grep -q deny && [ -z "$(pre copilot "{\"toolName\":\"view\",\"toolArgs\":\"{\\\"path\\\":\\\".ai/memory/index.md\\\"}\"}")" ]'
+verifie "Copilot (format compatible snake_case) : Write refusé" 'pre copilot "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\".ai/memory/x.md\"}}" | grep -q deny'
+verifie "Gemini : write_file refusé (decision deny + reason)" 'pre gemini "{\"tool_name\":\"write_file\",\"tool_input\":{\"file_path\":\"$P/.ai/memory/operations/a.md\",\"content\":\"x\"}}" | grep -q "\"decision\": \"deny\", \"reason\""'
+verifie "Gemini : run_shell_command qui écrit refusé, replace ailleurs autorisé" 'pre gemini "{\"tool_name\":\"run_shell_command\",\"tool_input\":{\"command\":\"sed -i s/a/b/ .ai/memory/decisions/d.md\"}}" | grep -q deny && [ -z "$(pre gemini "{\"tool_name\":\"replace\",\"tool_input\":{\"file_path\":\"$P/named.conf\"}}")" ]'
+verifie "Cursor : Write refusé (permission deny, message pour l'agent et pour l'utilisateur)" 'pre cursor "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$P/.ai/memory/a.md\"}}" | grep -q "\"permission\": \"deny\".*user_message.*agent_message"'
+verifie "Cursor : outil autorisé → réponse « allow » explicite (Cursor bloque sur une réponse vide)" 'pre cursor "{\"tool_name\":\"Shell\",\"tool_input\":{\"command\":\"ls\"}}" | grep -qx "{\"permission\": \"allow\"}"'
+verifie "Cursor : entrée illisible → « allow »" 'pre cursor "pas du json" | grep -qx "{\"permission\": \"allow\"}"'
+verifie "Codex : apply_patch qui touche la mémoire refusé" 'pre codex "{\"tool_name\":\"apply_patch\",\"tool_input\":{\"command\":\"*** Begin Patch\n*** Update File: .ai/memory/decisions/a.md\n@@\n-x\n+y\n*** End Patch\"}}" | grep -q "\"permissionDecision\": \"deny\""'
+verifie "Codex : apply_patch ailleurs autorisé" '[ -z "$(pre codex "{\"tool_name\":\"apply_patch\",\"tool_input\":{\"command\":\"*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch\"}}")" ]'
+
+echo "ai-env absent de la machine : l'assistant n'est jamais bloqué"
+cmd_cursor="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["preToolUse"][0]["command"])' "$P/.cursor/hooks.json")"
+cmd_copilot="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["preToolUse"][0]["bash"])' "$P/.github/hooks/ai-env.json")"
+sortie_cursor="$(echo '{}' | env PATH=/usr/bin:/bin sh -c "$cmd_cursor")"
+echo '{}' | env PATH=/usr/bin:/bin sh -c "$cmd_copilot" > "$T/sans.txt"; code=$?
+verifie "Cursor : « allow » même sans ai-env" '[ "$sortie_cursor" = "{\"permission\": \"allow\"}" ]'
+verifie "Copilot : code 0 et silence sans ai-env (un échec refuserait l'outil)" '[ $code -eq 0 ] && [ ! -s "$T/sans.txt" ]'
+
+echo "Rappel de fin de session : chaque format"
+stop() { printf '%s' "$2" | python3 "$AE" --dir "$P" hook stop --format "$1"; }
+echo "zone" > "$P/named.conf"
+verifie "Copilot (agentStop) : decision block" 'stop copilot "{\"sessionId\":\"c1\",\"stopReason\":\"end_turn\"}" | grep -q "\"decision\": \"block\""'
+verifie "un seul rappel par session" '[ -z "$(stop copilot "{\"sessionId\":\"c1\"}")" ]'
+verifie "Gemini (AfterAgent) : decision deny (relance l'agent)" 'stop gemini "{\"session_id\":\"g1\",\"prompt_response\":\"fini\"}" | grep -q "\"decision\": \"deny\""'
+verifie "Cursor (stop) : followup_message" 'stop cursor "{\"conversation_id\":\"k1\",\"status\":\"completed\",\"loop_count\":0}" | grep -q "followup_message"'
+verifie "Cursor : pas de nouveau rappel dans la boucle relancée" '[ -z "$(stop cursor "{\"conversation_id\":\"k2\",\"status\":\"completed\",\"loop_count\":1}")" ]'
+verifie "Codex (Stop) : decision block, sauf si déjà relancé" 'stop codex "{\"session_id\":\"x1\",\"stop_hook_active\":false}" | grep -q block && [ -z "$(stop codex "{\"session_id\":\"x2\",\"stop_hook_active\":true}")" ]'
+ae memory propose --category experiences --title "named.conf réécrit" --source "essai" --text "Contenu remplacé." > /dev/null
+verifie "mémoire touchée pendant la session : pas de rappel" '[ -z "$(stop copilot "{\"sessionId\":\"c3\"}")" ]'
+git -C "$P" add -A && git -C "$P" commit -qm "travail"
+echo "autre" > "$P/autre.txt"
+sed -i 's/^stop_reminder: block/stop_reminder: message/' "$P/.ai/config.yaml"
+verifie "mode message : Gemini affiche un message, Copilot se tait" 'stop gemini "{\"session_id\":\"g5\"}" | grep -q systemMessage && [ -z "$(stop copilot "{\"sessionId\":\"c5\"}")" ]'
+ae context generate > /dev/null
+verifie "mode message : rappel retiré de Copilot, Cursor et Codex, gardé chez Gemini" '! json "$P/.github/hooks/ai-env.json" "assert \"agentStop\" in d[\"hooks\"]" 2>/dev/null && ! grep -q "hook stop" "$P/.cursor/hooks.json" "$P/.codex/hooks.json" && grep -q "hook stop" "$P/.gemini/settings.json"'
+
+echo "Désactivation"
+sed -i 's/^stop_reminder: message/stop_reminder: off/; s/^protect_memory: true/protect_memory: false/' "$P/.ai/config.yaml"
+ae context generate > /dev/null
+verifie "plus rien : fichier Copilot supprimé, fichier Codex supprimé" '[ ! -e "$P/.github/hooks/ai-env.json" ] && [ ! -e "$P/.codex/hooks.json" ]'
+ae doctor > "$T/doc2.txt"
+verifie "doctor : protection désactivée, pas d'alerte à ce sujet" '! grep -q "protection de la mémoire absente" "$T/doc2.txt"'
+verifie "Cursor et Gemini : nos hooks retirés, ceux de l'utilisateur gardés" '! grep -q "ai-env hook" "$P/.cursor/hooks.json" "$P/.gemini/settings.json" && grep -q format.sh "$P/.cursor/hooks.json" && grep -q perso.sh "$P/.gemini/settings.json" && grep -q sombre "$P/.gemini/settings.json"'
+
+echo
+if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

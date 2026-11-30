@@ -1,0 +1,10 @@
+## Environnement IA (ai-env)
+- Mémoire du projet : lire `.ai/memory/index.md` en début de tâche, puis seulement les fichiers utiles à la tâche. Les décisions qui y figurent s'appliquent, même si le code existant fait autrement.
+- Chercher avant de supposer : `ai-env memory search "<mots>"`, ou par étiquette `ai-env memory search --tag <étiquette>` (mémoire, propositions en attente et refus).
+- **En fin de tâche**, si tu as appris un fait durable absent de la mémoire (procédure, piège rencontré et sa solution, contrainte de l'environnement), propose-le :
+  `ai-env memory propose --category <architecture|decisions|operations|experiences> --title "…" --source "…" --text "…" [--tags a,b]`
+  Un fait court par proposition, toujours avec sa source (fichier, commande, document, discussion). Reprendre les étiquettes existantes plutôt qu'en inventer. Ne pas reproposer ce qui existe ou a été refusé.
+- Ne jamais présenter une supposition comme un fait. Ne pas deviner un choix technique absent de la mémoire : poser la question.
+- Ne pas modifier `.ai/memory/` ni `.ai/inbox/` à la main : passer par `ai-env`. Selon la catégorie, une proposition est publiée après des contrôles automatiques ou relue par un humain (`ai-env memory review`).
+- Commandes du projet : `make test`, `make lint`, `make build` (voir le Makefile).
+- Ne jamais lire `.env` ni les fichiers de secrets ; ne pas recopier de secret dans le code, la mémoire ou un message.

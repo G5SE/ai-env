@@ -1,0 +1,22 @@
+{
+  "id": "jira-cloud",
+  "name": "Jira Cloud",
+  "description": "Serveur MCP officiel Atlassian (Jira, Confluence) ; connexion par navigateur avec /mcp, aucun jeton stocké",
+  "type": "mcp",
+  "order": 50,
+  "profiles": [],
+  "source": "https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/",
+  "question": "Connecter Jira Cloud (atlassian.net) ?",
+  "conflicts": [
+    "jira-entreprise"
+  ],
+  "mcp": {
+    "name": "atlassian",
+    "scope": "project",
+    "config": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v2/mcp"
+    }
+  },
+  "after": "Dans Claude Code, lancer /mcp puis choisir atlassian pour se connecter."
+}

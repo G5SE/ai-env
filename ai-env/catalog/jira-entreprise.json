@@ -1,0 +1,45 @@
+{
+  "id": "jira-entreprise",
+  "name": "Jira d'entreprise (Server / Data Center)",
+  "description": "Serveur mcp-atlassian avec l'adresse de votre Jira et un jeton personnel, gardés hors du dépôt",
+  "type": "mcp",
+  "order": 51,
+  "profiles": [],
+  "source": "https://github.com/sooperset/mcp-atlassian",
+  "question": "Connecter un Jira d'entreprise (adresse propre à votre société) ?",
+  "conflicts": [
+    "jira-cloud"
+  ],
+  "ask": [
+    {
+      "key": "JIRA_URL",
+      "question": "Adresse de Jira (ex. https://jira.masociete.fr)"
+    },
+    {
+      "key": "JIRA_PERSONAL_TOKEN",
+      "question": "Jeton personnel Jira (Profil > Jetons d'accès personnels)",
+      "secret": true
+    }
+  ],
+  "detect": "uvx --version",
+  "install": {
+    "linux": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    "mac": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    "windows": "powershell -c \"irm https://astral.sh/uv/install.ps1 | iex\""
+  },
+  "mcp": {
+    "name": "jira",
+    "scope": "local",
+    "config": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-atlassian"
+      ],
+      "env": {
+        "JIRA_URL": "{JIRA_URL}",
+        "JIRA_PERSONAL_TOKEN": "{JIRA_PERSONAL_TOKEN}"
+      }
+    }
+  }
+}

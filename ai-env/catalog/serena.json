@@ -1,0 +1,37 @@
+{
+  "id": "serena",
+  "name": "Serena",
+  "description": "Navigation sémantique par serveur de langage (LSP). Alternative à CodeGraph, jamais les deux",
+  "type": "mcp",
+  "order": 31,
+  "profiles": [],
+  "source": "https://github.com/oraios/serena",
+  "question": "Installer Serena (à la place de CodeGraph) ?",
+  "conflicts": [
+    "codegraph"
+  ],
+  "detect": "uvx --version",
+  "install": {
+    "linux": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    "mac": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    "windows": null
+  },
+  "mcp": {
+    "name": "serena",
+    "scope": "project",
+    "config": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/oraios/serena",
+        "serena",
+        "start-mcp-server",
+        "--context",
+        "ide-assistant",
+        "--project",
+        "."
+      ]
+    }
+  }
+}

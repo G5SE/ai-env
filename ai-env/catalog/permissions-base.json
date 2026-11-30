@@ -1,0 +1,31 @@
+{
+  "id": "permissions-base",
+  "name": "Permissions de base",
+  "description": "Interdit la lecture des secrets (.env, clés) et autorise les commandes sûres sans demande",
+  "type": "reglage",
+  "order": 10,
+  "profiles": [
+    "minimal",
+    "solo",
+    "team"
+  ],
+  "question": "Appliquer les permissions de base (secrets interdits, commandes sûres autorisées) ?",
+  "settings": {
+    "permissions": {
+      "allow": [
+        "Bash(make *)",
+        "Bash(git status*)",
+        "Bash(git diff*)",
+        "Bash(git log*)",
+        "Bash(rtk *)"
+      ],
+      "deny": [
+        "Read(./.env)",
+        "Read(./.env.*)",
+        "Read(./secrets/**)",
+        "Read(**/*.pem)",
+        "Read(**/*.key)"
+      ]
+    }
+  }
+}

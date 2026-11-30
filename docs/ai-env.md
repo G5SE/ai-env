@@ -1,0 +1,207 @@
+# ai-env – spécification
+
+Version 0.1 du 2026-11-23, validée par l'utilisateur ; implémentée dans `ai-env/` (v0.1.0). Les écarts décidés pendant le développement sont notés « (choix 0.1) ».
+
+## 1. But
+
+Préparer un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Copilot, Gemini…) et leur donner une **mémoire commune, courte et versionnée dans Git**, pour ne plus réexpliquer le projet à chaque session ni à chaque assistant.
+
+ai-env remplace `flow-setup` dans ce dépôt : même script (Python 3, sans dépendance, aucun token), même catalogue d'outils, même tests. Il y ajoute la mémoire et le multi-agent.
+
+Principes :
+
+- **Économiser les tokens** : seul `.ai/memory/index.md` est lu à chaque session ; le reste est lu à la demande, un petit fichier à la fois.
+- **Git est la source de vérité** : pas de serveur, pas de base vectorielle, pas de compte.
+- **Aucun appel au modèle dans le script** : contrôles mécaniques seulement ; la vérification de fond est humaine.
+- **Une supposition ne devient pas une vérité** : toute connaissance a une source.
+- **Indépendant du fournisseur** : tout est en Markdown lisible par n'importe quel assistant ; MCP viendra en option.
+- **Intégrer plutôt que recoder** : rtk, CodeGraph, Serena… restent des modules du catalogue.
+
+## 2. Arborescence dans un projet
+
+```text
+mon-projet/
+├── AGENTS.md                 instructions communes (bloc ai-env balisé)
+├── CLAUDE.md                 contient @AGENTS.md (Claude Code ne lit pas AGENTS.md seul)
+├── .ai/
+│   ├── config.yaml           réglages du projet (versionné)
+│   ├── memory/
+│   │   ├── index.md          généré par ai-env, seul fichier lu à chaque session
+│   │   ├── architecture/     organisation technique, composants, dépendances
+│   │   ├── decisions/        choix techniques et leur raison
+│   │   ├── operations/       procédures, commandes, configurations
+│   │   └── experiences/      découvertes, bugs, solutions, erreurs à éviter
+│   ├── inbox/
+│   │   ├── proposed/         propositions en attente de relecture
+│   │   └── rejected/         propositions refusées, avec la raison
+│   ├── agents/               consignes propres à chaque assistant, <assistant>.md (versionné)
+│   ├── integrations/         modules installés et leurs réglages sans secret (versionné)
+│   └── local/                propre à la machine, ignoré par git (état, caches)
+└── src/
+```
+
+Index et caches des outils (`.codegraph/`, index de recherche) restent locaux et se reconstruisent.
+
+## 3. Format d'une connaissance
+
+Un fait par fichier, court (une dizaine de lignes de corps). Nom : `<id>-<titre-court>.md`, par exemple `dec-003-zones-signees-dnssec.md`.
+
+```markdown
+---
+id: dec-003
+titre: Zones DNS signées avec DNSSEC
+categorie: decisions
+statut: actif
+date: 2026-11-23
+agent: claude-code
+source: discussion du 2026-11-23 ; RFC 9364
+fichiers: [named.conf, zones/]
+remplace: dec-001
+---
+Toutes les zones publiques sont signées (KSK + ZSK, algorithme 13).
+Raison : exigence de l'hébergeur ; dec-001 (pas de signature) est périmée.
+```
+
+| Champ | Obligatoire | Règle |
+|---|---|---|
+| `id` | oui | préfixe `arc`, `dec`, `ope`, `exp` + numéro ; attribué par ai-env |
+| `titre` | oui | une ligne, c'est lui qui apparaît dans l'index |
+| `categorie` | oui | `architecture`, `decisions`, `operations` ou `experiences` |
+| `statut` | oui | `actif`, `perime` ou `archive` |
+| `date`, `agent` | oui | remplis par ai-env |
+| `source` | oui | d'où vient l'information : fichier, commande, document, discussion. Vide → refusé |
+| `fichiers` | non | fichiers concernés ; s'ils changent beaucoup, `doctor` signale la connaissance à revoir |
+| `remplace` | non | id d'une connaissance que celle-ci rend périmée |
+| `raison_refus` | — | ajouté par `review` dans `rejected/` |
+
+## 4. L'index
+
+`.ai/memory/index.md` est **généré par le script** (jamais écrit par une IA) après chaque changement de la mémoire.
+
+```markdown
+# Mémoire du projet (généré par ai-env, ne pas modifier)
+Lire une connaissance seulement si la tâche en a besoin : .ai/memory/<categorie>/<fichier>.
+Chercher : ai-env memory search "<mots>". Proposer : ai-env memory propose.
+
+## Décisions (3)
+- dec-003 Zones DNS signées avec DNSSEC — decisions/dec-003-zones-signees-dnssec.md
+## Expériences (12)
+- exp-012 rndc reload échoue en silence si la zone a une erreur — experiences/exp-012-…
+```
+
+- Seules les connaissances `actif` y figurent.
+- Budget : `index.max_lignes` dans `config.yaml` (150 par défaut, soit environ 3 000 tokens). Au-delà, chaque catégorie ne montre que ses entrées les plus récentes et le nombre total ; le reste se trouve par `memory search`.
+
+## 5. Cycle d'une connaissance
+
+```text
+agent ── ai-env memory propose ──► contrôles (0 token) ──► inbox/proposed/ ──► ai-env memory review
+                                        │                                         ├─ accepter → memory/ + index + commit
+                                        │                                         └─ refuser  → inbox/rejected/ + raison
+                                        └─ catégorie en validation « auto » → memory/ directement
+```
+
+1. **Proposer** : l'agent lance `ai-env memory propose`. Avant, il vérifie par `memory search` qu'elle n'existe ni dans la mémoire ni dans les refus. (choix 0.1) Déposer un fichier à la main n'est pas prévu : les contrôles ne seraient pas faits.
+2. **Contrôles mécaniques**, sans token : champs obligatoires, source non vide, texte de 40 lignes au plus, titre en doublon, ressemblance avec un refus, secrets (motifs de jetons, mots de passe, clés). Un échec est expliqué et rien n'est écrit. (choix 0.1) Une forte ressemblance avec un refus bloque ; une ressemblance partielle laisse passer mais impose la relecture humaine, même en validation `auto`.
+3. **Relecture** par l'humain avec `ai-env memory review` : chaque proposition est affichée, une touche pour accepter, refuser (raison demandée) ou passer.
+4. **Validation automatique** par catégorie si `config.yaml` le permet : après les contrôles, la connaissance va directement dans `memory/`. Elle reste visible dans le diff Git.
+5. **Maintenance** : `remplace` passe l'ancienne en `perime` ; `ai-env memory archive <id>` passe en `archive`. Rien n'est supprimé : Git garde l'historique.
+
+Il n'y a pas d'étape `verified/` : elle aurait demandé un appel au modèle ou une deuxième relecture.
+
+## 6. `.ai/config.yaml`
+
+```yaml
+# ai-env 0.1
+projet: bind9
+agents: [claude-code, codex]        # assistants à configurer
+validation:
+  architecture: humain
+  decisions: humain
+  operations: auto
+  experiences: auto
+index:
+  max_lignes: 150
+modules: [permissions-base, rtk, codegraph]
+```
+
+Pour rester sans dépendance, ai-env lit un **sous-ensemble de YAML** : clés simples, un niveau d'imbrication, listes entre crochets, commentaires `#`. Toute autre syntaxe est refusée avec un message clair.
+
+## 7. Instructions des agents
+
+- `AGENTS.md` reçoit un bloc balisé `<!-- ai-env:debut -->` … `<!-- ai-env:fin -->` ; le reste du fichier appartient à l'utilisateur. Contenu du bloc (une quinzaine de lignes) :
+  - lire `.ai/memory/index.md` en début de tâche, puis seulement les fichiers utiles ;
+  - ne pas présenter une supposition comme un fait ; proposer une connaissance avec sa source ;
+  - commandes du projet (`make test`…), secrets interdits, et pas de choix technique deviné.
+- `CLAUDE.md` contient `@AGENTS.md` (ajouté s'il manque).
+- `CLAUDE.md` importe aussi `.ai/memory/index.md` (chargé à chaque session) et `.ai/agents/claude-code.md`, qui contient les consignes de résumé (« Compact instructions »).
+- (choix 0.1) `.ai/agents/<assistant>.md` : consignes propres à un assistant, en Markdown, cité seulement s'il a du contenu. Où chaque assistant lit ses instructions est connu d'ai-env : Codex lit `AGENTS.md` ; `ai-env context generate` écrit `.cursor/rules/ai-env.mdc`, `.github/copilot-instructions.md` et `GEMINI.md`, courts et renvoyant à `AGENTS.md`.
+
+## 8. Commandes
+
+| Commande | Effet | Reprend |
+|---|---|---|
+| `ai-env init` | questions puis création de `.ai/`, instructions, modules du profil | `flow-setup` |
+| `ai-env doctor` | bilan : modules présents, conflits, hooks, taille des instructions, secrets, connaissances à revoir ; code 1 si alerte | `flow-setup check` |
+| `ai-env status` | résumé court : modules, nombre de connaissances, propositions en attente | nouveau |
+| `ai-env update` | régénère les blocs d'instructions et l'index après une mise à jour d'ai-env | nouveau |
+| `ai-env module list` / `install <nom>` | catalogue et ajout d'un module | `flow-setup list` / `add` |
+| `ai-env context generate` | régénère `AGENTS.md` (bloc), `index.md` et les fichiers propres aux agents | nouveau |
+| `ai-env memory search "<mots>"` | cherche dans titres et contenus, refus compris (marqués) | nouveau |
+| `ai-env memory propose` | propose une connaissance (options ou questions ; corps sur l'entrée standard) | nouveau |
+| `ai-env memory review` | relecture des propositions | nouveau |
+| `ai-env memory archive <id>` | archive une connaissance | nouveau |
+| `ai-env sync` | commit des changements de `.ai/memory` et `.ai/inbox`, puis `git pull --rebase --autostash` ; index en conflit recalculé, identifiant créé en double sur deux machines renuméroté ; pousse seulement après confirmation ou avec `--pousser` | nouveau |
+
+Options communes conservées : `--essai`, `--oui`, `--dossier`, `--catalogue` ; pour `init` : `--profil`, `--agents`.
+
+## 9. Passage depuis flow-setup
+
+| flow-setup | ai-env |
+|---|---|
+| `gestionnaire/flow-setup` | `ai-env/ai-env` (le dossier `gestionnaire/` est renommé) |
+| `.workflow/environnement.json` | liste des modules dans `config.yaml`, réglages sans secret dans `.ai/integrations/` (versionné), « configuré sur cette machine » dans `.ai/local/etat.json` ; `.workflow/` n'est pas touché |
+| `docs/architecture.md` | `.ai/memory/architecture/` ; si `docs/architecture.md` existe, `init` propose de l'importer (une connaissance par section `##` remplie) et le garde |
+| bloc dans `CLAUDE.md` | bloc dans `AGENTS.md` ; l'ancien bloc `flow-setup` est retiré de `CLAUDE.md`, qui importe `@AGENTS.md` |
+
+Corrections de la simulation reprises : détection des programmes dans `~/.local/bin` avec un avertissement sur le PATH, `make test` rempli quand pytest, `npm test`, `go test` ou `cargo test` est reconnu, télémétrie des modules signalée (et sa désactivation proposée), commandes des modules lancées sans entrée clavier pour que les questions des outils tiers prennent leur réponse par défaut.
+
+## 9 bis. Renforcements (2026-11-25)
+
+- Doublon probable : même texte sous un autre titre, ou mêmes fichiers cités et titre proche → relecture humaine obligatoire.
+- `memory review --categorie` et « tout accepter » pour une catégorie.
+- `memory review --a-revoir` : connaissances dont un fichier cité a changé ; confirmer (champ `verifie`), mettre à jour, archiver.
+- Rappel pour tous les assistants : `status`, `sync` et `doctor` signalent 5 commits hors `.ai/` sans nouvelle connaissance.
+- Clé `secrets` de `config.yaml` : motifs propres au projet.
+- `module remove` : retire réglages, serveur MCP, plugin et configuration de la machine (champ `retirer` du catalogue).
+
+## 9 ter. Garde-fous (2026-11-25)
+
+- `proteger_memoire` (défaut true) : hook `PreToolUse` de Claude Code qui refuse les écritures directes dans `.ai/memory` et `.ai/inbox`.
+- `verifier_commit` (défaut true) : hook Git `pre-commit` qui vérifie la mémoire pour tous les assistants ; index recalculé, commit refusé en cas de fichier illisible, champ vide, secret ou identifiant en double.
+- Écartés après examen : skill « mémoire » (doublon d'AGENTS.md), commande `/memoire` (inutile en mode bloquer), hook SessionStart (index déjà importé), PostToolUse « fichier cité » et UserPromptSubmit de prévention (tokens sans gain prouvé).
+
+## 9 quater. Hooks des autres assistants (2026-11-26)
+
+Protection et rappel pour Copilot CLI (`.github/hooks/ai-env.json` : `preToolUse`, `agentStop`), Gemini CLI (`.gemini/settings.json` : `BeforeTool`, `AfterAgent`), Cursor (`.cursor/hooks.json` : `preToolUse`, `stop`) et Codex (`.codex/hooks.json` : `PreToolUse`, `Stop`), d'après leur documentation officielle. `ai-env hook pretool|stop --format <assistant>` lit l'entrée et répond dans le format de chacun. Pour les assistants dont on ne lit pas le transcript, l'activité de la session vient de `git status`. Une commande de repli garantit qu'un ai-env absent ne bloque jamais l'assistant. Non essayés en vrai.
+
+## 9 quinquies. Noms anglais et étiquettes (2026-11-26)
+
+Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, `--yes`, `--dry-run`, `--category`, `--title`, `--text`, `--files`, `--replaces`, `--accept`, `--reject`, `--reason`, `--stale`, `--push`…), clés de `config.yaml` (`project`, `profile`, `stop_reminder: block|message|off`, `protect_memory`, `check_commit`, `index.max_lines`, `validation: human|auto`), champs des connaissances (`title`, `category`, `status: active|superseded|archived`, `verified`, `files`, `tags`, `replaces`, `rejection_reason`), champs du catalogue (`name`, `order`, `profiles`, `detect`, `install`, `configure`, `uninstall`, `settings`, `ask`…), profil `team`, dossiers `catalog/` et `templates/`. Les sections ci-dessus gardent les anciens noms : elles décrivent l'historique. Les anciens noms sont encore lus ; `context generate` convertit un projet. Les messages et la documentation restent en français.
+
+Étiquettes : champ `tags:` facultatif, `memory propose --tags a,b`, `memory search --tag a` ; minuscules, sans espace ; affichées dans l'index.
+
+## 10. Plus tard (hors 0.1)
+
+- Serveur MCP pour la mémoire (lecture et proposition depuis l'agent sans ligne de commande).
+- Hook de début de session (Claude Code d'abord). Le hook de fin de session est fait (0.1, après l'essai) : `ai-env hook stop`, réglage `rappel_memoire` (bloquer par défaut, message, non).
+- Recherche avancée ; contrôle des contradictions.
+- Windows et macOS testés ; installation par paquet.
+
+## 11. Étapes
+
+1. Renommer `gestionnaire/` en `ai-env/`, commandes `init`, `doctor`, `module` ; tests adaptés.
+2. Arborescence `.ai/`, `config.yaml`, bloc `AGENTS.md`.
+3. `memory propose`, `review`, `search`, `archive` et l'index généré ; tests.
+4. `status`, `context generate`, `sync`, `update`.
+5. Simulation d'un utilisateur, puis essai sur BIND9 avec deux assistants.

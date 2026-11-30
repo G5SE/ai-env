@@ -1,0 +1,32 @@
+{
+  "id": "github",
+  "name": "GitHub (gh)",
+  "description": "Client GitHub en ligne de commande ; ses sorties passent par rtk si rtk est installé",
+  "type": "binaire",
+  "order": 60,
+  "profiles": [
+    "team"
+  ],
+  "source": "https://cli.github.com",
+  "question": "Utiliser gh pour les tickets et pull requests GitHub ?",
+  "detect": "gh --version",
+  "install": {
+    "linux": null,
+    "mac": "brew install gh",
+    "windows": "winget install --id GitHub.cli"
+  },
+  "install_help": "Sous Linux : voir https://github.com/cli/cli/blob/trunk/docs/install_linux.md",
+  "configure": [
+    "gh auth status"
+  ],
+  "settings": {
+    "permissions": {
+      "allow": [
+        "Bash(gh pr view*)",
+        "Bash(gh issue view*)",
+        "Bash(gh pr list*)",
+        "Bash(gh issue list*)"
+      ]
+    }
+  }
+}

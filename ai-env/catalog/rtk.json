@@ -1,0 +1,31 @@
+{
+  "id": "rtk",
+  "name": "rtk",
+  "description": "Réduit les sorties des commandes (tests, git, ls…) avant qu'elles n'entrent dans le contexte",
+  "type": "binaire",
+  "order": 20,
+  "profiles": [
+    "minimal",
+    "solo",
+    "team"
+  ],
+  "source": "https://github.com/rtk-ai/rtk",
+  "question": "Installer rtk pour réduire les sorties des commandes ?",
+  "detect": "rtk --version",
+  "install": {
+    "linux": "curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh | sh",
+    "mac": "brew install rtk",
+    "windows": null
+  },
+  "install_help": "Sous Windows : télécharger le binaire depuis les releases de rtk (hook natif depuis v0.37.0 ; WSL reste conseillé).",
+  "configure": [
+    "rtk init -g --auto-patch"
+  ],
+  "uninstall": [
+    "rtk init -g --uninstall"
+  ],
+  "telemetry": {
+    "info": "rtk peut envoyer des statistiques d'usage anonymes ; il le demande et la réponse par défaut est non."
+  },
+  "global_scope": "rtk init -g ajoute un hook PreToolUse Bash dans ~/.claude/settings.json (tous les projets)."
+}

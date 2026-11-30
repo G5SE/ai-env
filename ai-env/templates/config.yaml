@@ -1,0 +1,17 @@
+# ai-env {version} : réglages du projet, versionnés.
+# Format YAML simple : « clé: valeur », un niveau d'imbrication, listes entre crochets.
+project: {projet}
+profile: {profil}
+agents: {agents}            # claude-code, codex, cursor, copilot, gemini
+validation:                 # human : relu avec ai-env memory review ; auto : publié après les contrôles
+  architecture: human
+  decisions: human
+  operations: auto
+  experiences: auto
+index:
+  max_lines: 150            # taille maximale de .ai/memory/index.md, lu à chaque session
+stop_reminder: block        # fin de session : block (l'assistant y répond, un tour de plus), message (pour vous seulement), off
+protect_memory: true        # refuser aux assistants les modifications directes de .ai/memory et .ai/inbox
+check_commit: true          # hook Git pre-commit : vérifier la mémoire avant chaque commit (tous les assistants)
+secrets: []                 # motifs de secrets propres au projet, expressions régulières entre guillemets simples, ex. ['10\.0\.\d+\.\d+']
+modules: []

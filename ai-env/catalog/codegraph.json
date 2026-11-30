@@ -1,0 +1,58 @@
+{
+  "id": "codegraph",
+  "name": "CodeGraph",
+  "description": "Graphe local du code (SQLite) interrogé au lieu de relire les fichiers, sans appel au modèle",
+  "type": "mcp",
+  "order": 30,
+  "profiles": [
+    "solo",
+    "team"
+  ],
+  "source": "https://github.com/colbymchenry/codegraph",
+  "question": "Installer CodeGraph pour explorer le code sans le relire ?",
+  "conflicts": [
+    "serena"
+  ],
+  "detect": "codegraph --version",
+  "install": {
+    "linux": "curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh",
+    "mac": "curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh",
+    "windows": "powershell -c \"irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex\""
+  },
+  "configure": [
+    "codegraph init"
+  ],
+  "telemetry": {
+    "info": "CodeGraph envoie par défaut des statistiques d'usage anonymes (ni code, ni chemins, ni noms).",
+    "disable": "codegraph telemetry off"
+  },
+  "gitignore": [
+    ".codegraph/"
+  ],
+  "mcp": {
+    "name": "codegraph",
+    "scope": "project",
+    "config": {
+      "type": "stdio",
+      "command": "codegraph",
+      "args": [
+        "serve",
+        "--mcp"
+      ]
+    }
+  },
+  "settings": {
+    "permissions": {
+      "allow": [
+        "mcp__codegraph__codegraph_search",
+        "mcp__codegraph__codegraph_context",
+        "mcp__codegraph__codegraph_callers",
+        "mcp__codegraph__codegraph_callees",
+        "mcp__codegraph__codegraph_impact",
+        "mcp__codegraph__codegraph_node",
+        "mcp__codegraph__codegraph_status",
+        "mcp__codegraph__codegraph_files"
+      ]
+    }
+  }
+}
