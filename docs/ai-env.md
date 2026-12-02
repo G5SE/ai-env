@@ -149,11 +149,12 @@ Pour rester sans dépendance, ai-env lit un **sous-ensemble de YAML** : clés si
 | `ai-env context generate` | régénère `AGENTS.md` (bloc), `index.md` et les fichiers propres aux agents | nouveau |
 | `ai-env memory search "<mots>"` | cherche dans titres et contenus, refus compris (marqués) | nouveau |
 | `ai-env memory propose` | propose une connaissance (options ou questions ; corps sur l'entrée standard) | nouveau |
+| `ai-env memory import <fichier>` | une proposition par section d'un document existant (source `fichier#section`, date du titre, `--tags`), toujours en relecture humaine ; sections vides, trop longues ou déjà importées écartées | nouveau |
 | `ai-env memory review` | relecture des propositions | nouveau |
 | `ai-env memory archive <id>` | archive une connaissance | nouveau |
 | `ai-env sync` | commit des changements de `.ai/memory` et `.ai/inbox`, puis `git pull --rebase --autostash` ; index en conflit recalculé, identifiant créé en double sur deux machines renuméroté ; pousse seulement après confirmation ou avec `--pousser` | nouveau |
 
-Options communes conservées : `--essai`, `--oui`, `--dossier`, `--catalogue` ; pour `init` : `--profil`, `--agents`.
+Options communes conservées : `--essai`, `--oui`, `--dossier`, `--catalogue` ; pour `init` : `--profil`, `--agents` (liste, numéros du menu ou `tous`). Sans `--agents`, menu numéroté avec « tous » ; défaut : assistants déjà configurés, sinon installés, sinon Claude Code. Un assistant retiré de la liste perd les fichiers et entrées posés par ai-env, jamais le contenu de l'utilisateur.
 
 ## 9. Passage depuis flow-setup
 

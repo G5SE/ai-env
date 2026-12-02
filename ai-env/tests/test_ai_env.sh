@@ -6,10 +6,15 @@ AE="$ICI/ai-env"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
 ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"   # la commande ai-env est connue, comme après init
+# Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1; export USERPROFILE="$(cygpath -w "$HOME")" ;; *) WINDOWS= ;; esac
+chemin() { if [ -n "$WINDOWS" ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+unset CLAUDECODE COPILOT_CLI GEMINI_CLI AI_ENV_AGENT
 ECHECS=0
 ok()  { echo "  ok   $1"; }
 ko()  { echo "  ÉCHEC $1"; ECHECS=$((ECHECS+1)); }
 verifie() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
+verifie_unix() { if [ -n "$WINDOWS" ]; then echo "  ignoré sous Windows : $1"; else verifie "$@"; fi; }
 json() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); $2" "$1"; }
 
 CAT="$T/catalogue"; mkdir -p "$CAT"
@@ -21,7 +26,7 @@ cat > "$CAT/b-binaire.json" <<EOF
 {"id":"t-binaire","name":"Binaire","description":"d","type":"binaire","order":2,"profiles":["solo"],"question":"?",
  "detect":"test -f $T/bin-installe","install":{"linux":"touch $T/bin-installe","mac":"touch $T/bin-installe","windows":"touch $T/bin-installe"},
  "configure":["echo configure >> cfg.txt"],"gitignore":[".tbin/"],"uninstall":["echo retire >> ret.txt"],
- "telemetry":{"info":"statistiques factices","disable":"echo off >> tel.txt"}}
+ "telemetry":{"info":"statistiques factices","disable":"echo coupee >> tel.txt"}}
 EOF
 cat > "$CAT/c-mcp.json" <<EOF
 {"id":"t-mcp","name":"MCP","description":"d","type":"mcp","order":3,"profiles":["solo"],"question":"?","conflicts":["t-rival"],
@@ -61,7 +66,7 @@ verifie "code de sortie 0" '[ $code -eq 0 ]'
 verifie "arborescence .ai/ créée" 'for d in memory/architecture memory/decisions memory/operations memory/experiences inbox/proposed inbox/rejected agents integrations local; do [ -d "$P/.ai/$d" ] || exit 1; done'
 verifie "config.yaml : profil, assistants et modules" 'grep -qx "profile: solo" "$P/.ai/config.yaml" && grep -q "^agents: \[claude-code, codex\] " "$P/.ai/config.yaml" && grep -qx "modules: \[t-reglage, t-binaire, t-mcp\]" "$P/.ai/config.yaml"'
 verifie "binaire installé puis configuré" '[ -f "$T/bin-installe" ] && grep -q configure "$P/cfg.txt"'
-verifie "télémétrie signalée puis désactivée" 'grep -q "Télémétrie : statistiques factices" "$T/run1.txt" && grep -q off "$P/tel.txt"'
+verifie "télémétrie signalée puis désactivée" 'grep -q "Télémétrie : statistiques factices" "$T/run1.txt" && grep -q coupee "$P/tel.txt"'
 verifie "réglages existants gardés" 'json "$P/.claude/settings.json" "assert d[\"model\"]==\"sonnet\"; a=d[\"permissions\"][\"allow\"]; assert \"Bash(npm test)\" in a and \"Bash(make *)\" in a and \"Bash(ai-env memory search*)\" in a; assert \"Read(./.env)\" in d[\"permissions\"][\"deny\"]"'
 verifie "MCP projet écrit et approuvé" 'json "$P/.mcp.json" "assert \"tmcp\" in d[\"mcpServers\"]" && json "$P/.claude/settings.json" "assert d[\"enabledMcpjsonServers\"]==[\"tmcp\"]"'
 verifie "module en conflit écarté" '! grep -q trival "$P/.mcp.json" && grep -q "incompatible avec t-mcp" "$T/run1.txt"'
@@ -72,7 +77,7 @@ verifie "CLAUDE.md : importe AGENTS.md, l'index et ses consignes ; texte d'origi
 verifie "consignes Claude : instructions de résumé" 'grep -q "Compact instructions" "$P/.ai/agents/claude-code.md"'
 verifie "codex : rien à générer, il lit AGENTS.md" '[ -f "$P/.ai/agents/codex.md" ] && [ ! -e "$P/.cursor" ] && [ ! -e "$P/GEMINI.md" ]'
 verifie "index de la mémoire créé" 'grep -q "mémoire vide" "$P/.ai/memory/index.md"'
-verifie "Makefile : make test reconnu (pytest)" 'grep -q "python3 -m pytest -q" "$P/Makefile"'
+verifie "Makefile : make test reconnu (pytest), Python du projet" 'grep -q "\$(PYTHON) -m pytest -q" "$P/Makefile" && grep -q "^PYTHON ?=" "$P/Makefile"'
 verifie ".gitignore : local, réglages locaux, dossier du module" 'grep -qx ".ai/local/" "$P/.gitignore" && grep -qx ".claude/settings.local.json" "$P/.gitignore" && grep -qx ".tbin/" "$P/.gitignore"'
 verifie "modules enregistrés (versionné) et configurés (machine)" '[ -f "$P/.ai/integrations/t-binaire.json" ] && json "$P/.ai/local/etat.json" "assert \"t-binaire\" in d[\"configure\"]"'
 
@@ -142,7 +147,7 @@ EOF
 mkdir -p "$HOME/.claude"
 echo '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"}]}]}}' > "$HOME/.claude/settings.json"
 python3 -c "
-import json; p='$P/.claude/settings.json'; d=json.load(open(p))
+import json; p='$(chemin "$P")/.claude/settings.json'; d=json.load(open(p))
 d['hooks']={'PreToolUse':[{'matcher':'Bash','hooks':[{'type':'command','command':'autre'}]}]}
 json.dump(d,open(p,'w'),indent=2)"
 seq 1 250 | sed 's/^/ligne /' > "$HOME/.claude/CLAUDE.md"
@@ -162,8 +167,8 @@ CATL="$T/catalogue-local"; mkdir -p "$CATL"
 echo '{"id":"cache","name":"Caché","description":"d","type":"binaire","question":"?","profiles":["solo"],"detect":"outil-cache --version","install":{"linux":"false"}}' > "$CATL/cache.json"
 python3 "$AE" --dir "$P6" --catalog "$CATL" init --yes > "$T/cache1.txt"
 python3 "$AE" --dir "$P6" --catalog "$CATL" doctor > "$T/cache2.txt"
-verifie "détecté dans ~/.local/bin (pas de réinstallation)" 'grep -q "déjà installé" "$T/cache1.txt"'
-verifie "doctor signale le PATH" 'grep -q "outil-cache est dans ~/.local/bin, absent du PATH" "$T/cache2.txt"'
+verifie_unix "détecté dans ~/.local/bin (pas de réinstallation)" 'grep -q "déjà installé" "$T/cache1.txt"'
+verifie_unix "doctor signale le PATH" 'grep -q "outil-cache est dans ~/.local/bin, absent du PATH" "$T/cache2.txt"'
 
 echo "Reprise d'un projet flow-setup"
 P7="$T/projet7"; mkdir -p "$P7/.workflow" "$P7/docs"
@@ -187,7 +192,7 @@ verifie "config.yaml hors format simple : ligne indiquée" '[ $code -eq 2 ] && g
 
 echo "Commande qui échoue : signalée, code 1"
 CATF="$T/catalogue-faux"; mkdir -p "$CATF"; cp "$ICI/catalog/permissions-base.json" "$CATF/"
-echo '{"id":"faux","name":"faux","description":"d","type":"binaire","question":"q","profiles":["solo"],"detect":"faux-prog --v","install":{"linux":"true"},"configure":["commande-inexistante-xyz"]}' > "$CATF/faux.json"
+echo '{"id":"faux","name":"faux","description":"d","type":"binaire","question":"q","profiles":["solo"],"detect":"faux-prog --v","install":{"linux":"true","mac":"true","windows":"cd ."},"configure":["commande-inexistante-xyz"]}' > "$CATF/faux.json"
 P5="$T/projet5"; mkdir -p "$P5"
 python3 "$AE" --dir "$P5" --catalog "$CATF" init --yes --profile solo > "$T/echec.txt" 2>&1; code=$?
 verifie "échec : code 1, ✗ et liste finale" '[ $code -eq 1 ] && grep -q "✗ exécuter : commande-inexistante-xyz" "$T/echec.txt" && grep -q "à relancer à la main" "$T/echec.txt"'
@@ -201,5 +206,56 @@ verifie "Serena écartée car CodeGraph est choisi" '! grep -q "^Serena" "$T/vra
 python3 "$AE" --dir "$P" update --dry-run > "$T/maj.txt" 2>&1
 verifie "update --dry-run : annonce la mise à jour sans rien faire" 'grep -q "git pull --ff-only" "$T/maj.txt"'
 
+echo "Copilot seul : pas de .claude/, configuration par assistant, Makefile unittest + frontend"
+CATA="$T/catalogue-agents"; mkdir -p "$CATA"
+cat > "$CATA/agents.json" <<EOF
+{"id":"t-agents","name":"Par assistant","description":"d","type":"binaire","profiles":["minimal"],"question":"?",
+ "settings":{"permissions":{"allow":["Bash(x *)"]}},
+ "mcp":{"name":"tm","scope":"project","config":{"type":"http","url":"https://exemple.test/mcp"}},
+ "configure":{"claude-code":["echo claude >> conf.txt"],"copilot":["echo copilot >> conf.txt"]},
+ "uninstall":{"claude-code":["echo -claude >> conf.txt"],"copilot":["echo -copilot >> conf.txt"]}}
+EOF
+P9="$T/projet9"; mkdir -p "$P9/tests" "$P9/frontend"
+printf '[project]\nname = "p"\n' > "$P9/pyproject.toml"
+printf 'import unittest\n\nclass T(unittest.TestCase):\n    pass\n' > "$P9/tests/test_un.py"
+echo '{"scripts":{"test":"ng test"}}' > "$P9/frontend/package.json"
+python3 "$AE" --dir "$P9" --catalog "$CATA" init --yes --profile minimal --agents copilot,gemini > "$T/cop.txt" 2>&1; code=$?
+verifie "init sans Claude Code : code 0, pas de .claude/" '[ $code -eq 0 ] && [ ! -e "$P9/.claude" ] && ! grep -q "settings.local.json" "$P9/.gitignore"'
+verifie "MCP de projet écrit dans .mcp.json, sans approbation Claude" 'json "$P9/.mcp.json" "assert \"tm\" in d[\"mcpServers\"]"'
+verifie "configuration lancée pour Copilot seulement, Gemini signalé" '[ "$(cat "$P9/conf.txt" | tr -d " \r")" = "copilot" ] && grep -q "rien à configurer pour gemini" "$T/cop.txt"'
+verifie "Makefile : unittest avec le Python du projet, puis npm test du frontend sans surveillance" 'grep -q "^PYTHON ?=" "$P9/Makefile" && grep -q "\$(PYTHON) -m unittest" "$P9/Makefile" && grep -q "cd frontend && npm test -- --watch=false" "$P9/Makefile"'
+python3 "$AE" --dir "$P9" --catalog "$CATA" --yes module remove t-agents > /dev/null 2>&1
+verifie "retrait : annulation pour Copilot seulement" 'tail -1 "$P9/conf.txt" | grep -qx -- "-copilot *"'
+git -C "$P9" init -q && git -C "$P9" add -A && git -C "$P9" -c user.name=t -c user.email=t@exemple.invalid commit -qm init
+echo "connaissance" > "$P9/.ai/memory/experiences/x.md"
+printf '{"sessionId":"s8"}' | COPILOT_CLI=1 python3 "$AE" --dir "$P9" hook stop --format copilot > "$T/stop8.txt"
+mkdir -p "$P9/.ai/docs"; echo "état" > "$P9/.ai/docs/STATE.md"; rm "$P9/.ai/memory/experiences/x.md"
+printf '{"sessionId":"s9"}' | COPILOT_CLI=1 python3 "$AE" --dir "$P9" hook stop --format copilot > "$T/stop9.txt"
+verifie "rappel de fin : .ai/docs compte comme du travail, pas .ai/memory" '[ ! -s "$T/stop8.txt" ] && grep -q "fichier(s) modifié(s)" "$T/stop9.txt"'
+COPILOT_CLI=1 python3 "$AE" --dir "$P9" --catalog "$CATA" --dry-run module install t-agents < /dev/null > "$T/essai9.txt" 2>&1; code=$?
+verifie "--dry-run sans terminal : réponses par défaut, rien d'appliqué" '[ $code -eq 0 ] && grep -q "Essai terminé" "$T/essai9.txt"'
+mkdir -p "$HOME/.copilot/hooks"
+echo '{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"rtk hook copilot"}]}}' > "$HOME/.copilot/hooks/rtk-rewrite.json"
+python3 "$AE" --dir "$P9" --catalog "$CATA" doctor > "$T/doc9.txt" 2>&1
+verifie "doctor sans Claude Code : hooks utilisateur de Copilot listés, pas d'alerte .claude" 'grep -q "copilot utilisateur rtk-rewrite" "$T/doc9.txt" && ! grep -q "settings.local.json" "$T/doc9.txt"'
+rm -rf "$HOME/.copilot"
+
+echo "Choix des assistants : « tous », puis retrait de ceux qu'on ne garde pas"
+P10="$T/projet10"; mkdir -p "$P10/.claude"
+printf '# Notes\nMa règle.\n' > "$P10/GEMINI.md"
+echo '{"model":"sonnet"}' > "$P10/.claude/settings.json"
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents tous > "$T/tous.txt" 2>&1; code=$?
+verifie "--agents tous : les cinq assistants préparés" '[ $code -eq 0 ] && grep -q "copilot" "$P10/.ai/config.yaml" && grep -q "cursor" "$P10/.ai/config.yaml" && [ -f "$P10/CLAUDE.md" ] && [ -f "$P10/.cursor/rules/ai-env.mdc" ] && [ -f "$P10/.github/hooks/ai-env.json" ]'
+echo "Ma consigne Cursor" >> "$P10/.ai/agents/cursor.md"
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents 4 > "$T/retrait.txt" 2>&1; code=$?
+verifie "choix par numéro : Copilot seul gardé" '[ $code -eq 0 ] && grep -q "^agents: \[copilot\]" "$P10/.ai/config.yaml"'
+verifie "Claude retiré : CLAUDE.md supprimé, réglages de l'utilisateur gardés" '[ ! -e "$P10/CLAUDE.md" ] && json "$P10/.claude/settings.json" "assert d == {\"model\": \"sonnet\"}, d"'
+verifie "Cursor retiré : règle et hooks supprimés, consignes écrites gardées" '[ ! -e "$P10/.cursor/rules/ai-env.mdc" ] && [ ! -e "$P10/.cursor/hooks.json" ] && [ -f "$P10/.ai/agents/cursor.md" ] && [ ! -e "$P10/.ai/agents/codex.md" ]'
+verifie "Gemini retiré : texte de l'utilisateur gardé sans le bloc ai-env" 'grep -q "Ma règle" "$P10/GEMINI.md" && ! grep -q "ai-env" "$P10/GEMINI.md" && [ ! -e "$P10/.gemini" ]'
+verifie "Copilot toujours en place" '[ -f "$P10/.github/hooks/ai-env.json" ] && grep -q "AGENTS.md" "$P10/.github/copilot-instructions.md"'
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents claude-code > /dev/null 2>&1
+verifie "Copilot retiré : hooks et instructions supprimés" '[ ! -e "$P10/.github" ] && [ ! -e "$P10/.ai/agents/copilot.md" ] && grep -q "@AGENTS.md" "$P10/CLAUDE.md"'
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents inconnu > "$T/inconnu.txt" 2>&1; code=$?
+verifie "assistant inconnu : refus" '[ $code -ne 0 ] && grep -q "inconnu" "$T/inconnu.txt"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

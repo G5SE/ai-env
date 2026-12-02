@@ -12,6 +12,7 @@ Relançable sans risque : chaque étape vérifie ce qui existe déjà.
   ai-env context generate              régénère AGENTS.md (bloc), fichiers des assistants et index
   ai-env memory search "<mots>"        cherche dans la mémoire (refus compris)
   ai-env memory propose                propose une connaissance
+  ai-env memory import <fichier>       une proposition par section d'un document existant
   ai-env memory review                 relecture humaine des propositions
   ai-env memory archive <id>           archive une connaissance
   ai-env sync                          commit de la mémoire, récupération, envoi après confirmation
@@ -30,6 +31,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 import unicodedata
 from pathlib import Path
 
@@ -78,6 +80,16 @@ LOCAL = ".ai/local"
 ETAT_LOCAL = ".ai/local/etat.json"
 ANCIEN_ETAT = ".workflow/environnement.json"
 RAPPELS = ".ai/local/rappels"   # un fichier par session déjà rappelée
+# ce qu'ai-env gère dans .ai/ ; le reste (.ai/docs…) est du travail du projet
+GERES = (MEM, ".ai/inbox", AGENTS_DIR, INTEG, LOCAL, CONFIG)
+
+
+def chemin_gere(chemin):
+    """Vrai si le chemin (relatif ou absolu, / ou \\) est un fichier géré par ai-env."""
+    c = chemin.replace("\\", "/")
+    return any(c == g or c.startswith(g + "/") or f"/{g}/" in c or c.endswith("/" + g) for g in GERES)
+
+
 # « ; exit 0 » : Copilot CLI lit aussi .claude/settings.json et refuse l'outil si un hook preToolUse échoue
 # (ai-env absent du PATH). La forme est valable sous sh comme sous PowerShell ; ai-env refuse par son JSON, pas son code.
 HOOK_STOP = "ai-env hook stop; exit 0"
@@ -89,6 +101,9 @@ OUTILS_EDITION = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 CATEGORIES = {"architecture": "arc", "decisions": "dec", "operations": "ope", "experiences": "exp"}
 TITRES_CAT = {"architecture": "Architecture", "decisions": "Décisions", "operations": "Opérations", "experiences": "Expériences"}
+DESCRIPTIONS_CAT = {"architecture": "comment le projet est construit", "decisions": "les choix à respecter",
+                    "operations": "comment faire : lancer, tester, déployer",
+                    "experiences": "pièges rencontrés et solutions"}
 STATUTS = ("actif", "perime", "archive")
 CHAMPS = ["id", "titre", "categorie", "statut", "date", "verifie", "agent", "source", "fichiers", "tags", "remplace", "raison_refus"]
 
@@ -100,6 +115,10 @@ AGENTS = {
     "copilot": {"nom": "GitHub Copilot", "fichier": ".github/copilot-instructions.md", "mode": "bloc"},
     "gemini": {"nom": "Gemini CLI", "fichier": "GEMINI.md", "mode": "bloc"},
 }
+# Programmes cherchés pour proposer par défaut les assistants installés sur la machine
+PROGRAMMES_AGENTS = {"claude-code": ("claude",), "codex": ("codex",), "cursor": ("cursor", "cursor-agent"),
+                     "copilot": ("copilot",), "gemini": ("gemini",)}
+PERMISSIONS_AI_ENV = ["Bash(ai-env memory search*)", "Bash(ai-env memory propose*)", "Bash(ai-env status*)"]
 
 SECRETS = [
     ("affectation de secret", r"(?i)\b(api[_-]?key|token|secret|password|passwd|mot de passe|pwd)\b\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
@@ -401,14 +420,40 @@ def retirer_bloc(texte, debut, fin):
 
 
 # --- contexte d'exécution ----------------------------------------------------------------------
+# Variables posées par les assistants dans les commandes qu'ils lancent (Codex et Cursor : pas de variable documentée)
+VARIABLES_ASSISTANTS = (("CLAUDECODE", "claude-code"), ("COPILOT_CLI", "copilot"), ("GEMINI_CLI", "gemini"))
+
+
+def assistant_detecte():
+    """Nom de l'assistant qui lance la commande, ou None : son shell peut avoir un terminal (Copilot CLI)."""
+    return next((nom for var, nom in VARIABLES_ASSISTANTS if os.environ.get(var)), None)
+
+
+def entree_terminal():
+    """Vrai si l'entrée est une console. Sous Windows, isatty() est vrai aussi pour NUL."""
+    if not sys.stdin.isatty():
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(msvcrt.get_osfhandle(sys.stdin.fileno()), ctypes.byref(mode)))
+    except (ImportError, OSError, ValueError, AttributeError):
+        return True
+
+
 class Contexte:
     def __init__(self, args, questions=False):
         self.dossier = Path(args.dossier).resolve()
         self.oui = args.oui
         self.essai = args.essai
-        self.tty = sys.stdin.isatty()
+        self.tty = entree_terminal() and not assistant_detecte()
         if questions and not self.oui and not self.tty:
-            raise Erreur("Pas de terminal pour poser les questions : relancer avec --yes (réponses par défaut) ou --dry-run.")
+            if not self.essai:
+                raise Erreur("Pas de terminal pour poser les questions : relancer avec --yes (réponses par défaut) ou --dry-run.")
+            self.oui = True
         self.echecs = []
         self.catalogue = charger_catalogue(Path(args.catalogue) if args.catalogue else ICI / "catalog")
 
@@ -439,7 +484,7 @@ class Contexte:
 
     def rel(self, p):
         try:
-            return str(Path(p).relative_to(self.dossier))
+            return Path(p).relative_to(self.dossier).as_posix()
         except ValueError:
             return str(p)
 
@@ -834,35 +879,85 @@ def modele(nom):
     return (ICI / "templates" / nom).read_text(encoding="utf-8")
 
 
-def commande_tests(d):
-    pj = d / "package.json"
-    if pj.exists():
+PYTHON_MAKE = "PYTHON ?= $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python3)\n\n"
+
+
+def test_npm(pj):
+    """Commande npm test du package.json, ou None ; « ng test » est lancé une fois, sans surveillance."""
+    try:
+        test = (json.loads(pj.read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
+    except (json.JSONDecodeError, OSError, AttributeError):
+        return None
+    if not test or "no test specified" in test:
+        return None
+    return "npm test -- --watch=false" if test.strip().startswith("ng test") else "npm test"
+
+
+def mentionne_pytest(d):
+    for f in ("pyproject.toml", "setup.cfg", "tox.ini", "requirements.txt", "requirements-dev.txt", "requirements_dev.txt"):
         try:
-            test = (json.loads(pj.read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
-            if test and "no test specified" not in test:
-                return "npm test"
-        except (json.JSONDecodeError, OSError):
+            if "pytest" in (d / f).read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
             pass
+    return (d / "pytest.ini").exists() or (d / "conftest.py").exists() or (d / "tests" / "conftest.py").exists()
+
+
+def style_unittest(d):
+    """Vrai si les tests sont écrits pour unittest et que rien n'annonce pytest."""
+    if mentionne_pytest(d):
+        return False
+    fichiers = [*d.glob("test_*.py"), *d.glob("tests/test_*.py"), *d.glob("tests/*/test_*.py"), *d.glob("*/test_*.py")][:50]
+    def lire(f):
+        try:
+            return f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+    return bool(fichiers) and all("unittest" in lire(f) for f in fichiers)
+
+
+def commandes_tests(d):
+    """Commandes de make test : celle du projet, puis celles des sous-projets npm (frontend/…) d'un projet d'une autre pile."""
+    racine = test_npm(d / "package.json") if (d / "package.json").exists() else None
+    if racine:
+        return [racine]
+    cmds = []
     if (d / "go.mod").exists():
-        return "go test ./..."
-    if (d / "Cargo.toml").exists():
-        return "cargo test"
-    py = any((d / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))
-    if py or any(d.glob("test_*.py")) or any(d.glob("tests/test_*.py")) or any(d.glob("*/test_*.py")):
-        return "python3 -m pytest -q"
-    return None
+        cmds.append("go test ./...")
+    elif (d / "Cargo.toml").exists():
+        cmds.append("cargo test")
+    else:
+        py = any((d / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))
+        if py or any(d.glob("test_*.py")) or any(d.glob("tests/test_*.py")) or any(d.glob("*/test_*.py")):
+            cmds.append("$(PYTHON) -m unittest" if style_unittest(d) else "$(PYTHON) -m pytest -q")
+    if cmds:
+        for pj in sorted(d.glob("*/package.json")):
+            sous = test_npm(pj)
+            if sous and pj.parent.name != "node_modules":
+                cmds.append(f"cd {pj.parent.name} && {sous}")
+    return cmds
 
 
 def creer_makefile(ctx):
     if ctx.chemin("Makefile").exists():
         return
-    cmd = commande_tests(ctx.dossier)
-    test = cmd or '@echo "make test : non configuré pour ce projet" && exit 1'
-    ctx.ecrire("Makefile", modele("Makefile").replace("{test}", test),
-               f"créer Makefile (make test : {cmd})" if cmd else "créer Makefile (cibles à remplir)")
-    outil = {"python3 -m pytest -q": "pytest", "npm test": "npm", "go test ./...": "go", "cargo test": "cargo"}.get(cmd)
-    absent = outil == "pytest" and subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0
-    if outil and (absent or (outil != "pytest" and not shutil.which(outil))):
+    cmds = commandes_tests(ctx.dossier)
+    test = "\n\t".join(cmds) or '@echo "make test : non configuré pour ce projet" && exit 1'
+    contenu = modele("Makefile").replace("{test}", test)
+    if "$(PYTHON)" in test:
+        contenu = PYTHON_MAKE + contenu
+    ctx.ecrire("Makefile", contenu, f"créer Makefile (make test : {' ; '.join(cmds)})" if cmds else "créer Makefile (cibles à remplir)")
+    manquants = []
+    for cmd in cmds:
+        outil = cmd.split("&& ")[-1].split()[0]
+        if outil == "$(PYTHON)":
+            if "pytest" in cmd and subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0:
+                manquants.append("pytest")
+        elif not shutil.which(outil):
+            manquants.append(outil)
+    if cmds and not shutil.which("make"):
+        manquants.append("make")
+    for outil in dict.fromkeys(manquants):
         ctx.dire(f"  ! {outil} n'est pas installé sur cette machine : make test échouera tant qu'il manque")
 
 
@@ -890,14 +985,76 @@ def fichier_config(ctx, profil, agents):
         ctx.ecrire(CONFIG, texte, f"créer {CONFIG}")
 
 
+def modele_consignes(aid):
+    texte = f"# Consignes propres à {AGENTS[aid]['nom']}\n<!-- Facultatif : ce qui ne concerne que cet assistant. -->\n"
+    return texte + ("\n" + modele("compact.md") if aid == "claude-code" else "")
+
+
 def consignes_agent(ctx, aid):
     rel = f"{AGENTS_DIR}/{aid}.md"
     if not ctx.chemin(rel).exists():
-        texte = f"# Consignes propres à {AGENTS[aid]['nom']}\n<!-- Facultatif : ce qui ne concerne que cet assistant. -->\n"
-        if aid == "claude-code":
-            texte += "\n" + modele("compact.md")
-        ctx.ecrire(rel, texte, f"créer {rel}")
+        ctx.ecrire(rel, modele_consignes(aid), f"créer {rel}")
     return rel
+
+
+def supprimer_fichier(ctx, rel):
+    """Supprime un fichier posé par ai-env, puis ses dossiers devenus vides."""
+    ctx.action(f"supprimer {rel}")
+    if ctx.essai:
+        return
+    ctx.supprimer(rel)
+    d = ctx.chemin(rel).parent
+    while d != ctx.dossier and d.is_dir() and not any(d.iterdir()):
+        d.rmdir()
+        d = d.parent
+
+
+def retirer_assistant(ctx, aid, cfg):
+    """Retire ce qu'ai-env a posé pour un assistant désélectionné ; le texte de l'utilisateur est gardé."""
+    a = AGENTS[aid]
+    ctx.dire(f"\nRetrait de {a['nom']} (plus dans la liste des assistants)")
+    f = a["fichier"]
+    if f and ctx.chemin(f).exists():
+        reste = "" if a["mode"] == "mdc" else retirer_bloc(retirer_bloc(ctx.lire(f), DEBUT, FIN), ANCIEN_DEBUT, ANCIEN_FIN)
+        if reste.strip():
+            ctx.ecrire(f, reste, f"retirer le bloc ai-env de {f}")
+        else:
+            supprimer_fichier(ctx, f)
+    rel = FICHIERS_HOOKS.get(aid)
+    if rel and ctx.chemin(rel).exists():
+        donnees = {} if aid == "copilot" else ctx.lire_json(rel)   # fichier Copilot entièrement à nous
+        if aid == "claude-code":
+            retirer_hook(donnees, "Stop", (HOOK_STOP,) + ANCIENS_HOOK_STOP)
+            retirer_hook(donnees, "PreToolUse", (HOOK_PRETOOL,) + ANCIENS_HOOK_PRETOOL)
+            retirer_reglages(donnees, {"permissions": {"allow": PERMISSIONS_AI_ENV}}, {})
+            for oid in cfg.get("modules", []):
+                o = ctx.catalogue.get(oid) or {}
+                retirer_reglages(donnees, o.get("reglages") or {}, {})
+                if o.get("mcp") and o["mcp"].get("portee", "projet") == "projet":
+                    retirer_reglages(donnees, {"enabledMcpjsonServers": [o["mcp"]["nom"]]}, {})
+                if o.get("plugin"):
+                    (donnees.get("enabledPlugins") or {}).pop(f"{o['plugin']['nom']}@{o['plugin']['marketplace']}", None)
+                    (donnees.get("extraKnownMarketplaces") or {}).pop(o["plugin"]["marketplace"], None)
+            for cle in ("enabledPlugins", "extraKnownMarketplaces"):
+                if cle in donnees and not donnees[cle]:
+                    del donnees[cle]
+        elif donnees:
+            retirer_nos_hooks(donnees.setdefault("hooks", {}), aid in ("gemini", "codex"))
+            if not donnees["hooks"]:
+                del donnees["hooks"]
+        if set(donnees) <= {"version"}:
+            supprimer_fichier(ctx, rel)
+        else:
+            ctx.ecrire_json(rel, donnees, f"retirer les réglages d'ai-env de {rel}")
+    rel = f"{AGENTS_DIR}/{aid}.md"
+    if ctx.chemin(rel).exists() and ctx.lire(rel) == modele_consignes(aid):
+        supprimer_fichier(ctx, rel)
+    local = lire_etat_local(ctx)
+    for oid in local["configure"]:
+        v = (ctx.catalogue.get(oid) or {}).get("retirer")
+        for cmd in remplacer(v.get(aid, []) if isinstance(v, dict) else [], {"ai_env": str(ICI)}):
+            ctx.dire(f"  i configuration de {oid} sur cette machine laissée (elle vaut pour tous les projets) ; "
+                     f"pour l'annuler : {cmd}")
 
 
 ANCIENS_CHAMPS = re.compile(r"^(titre|categorie|statut|verifie|fichiers|remplace|raison_refus):", re.M)
@@ -956,8 +1113,7 @@ def generer_contexte(ctx, cfg):
             ctx.ecrire(a["fichier"], nouveau, f"mettre à jour {a['fichier']}")
     if "claude-code" in cfg.get("agents", []):
         reglages = ctx.lire_json(".claude/settings.json")
-        fusionner(reglages, {"permissions": {"allow": [
-            "Bash(ai-env memory search*)", "Bash(ai-env memory propose*)", "Bash(ai-env status*)"]}})
+        fusionner(reglages, {"permissions": {"allow": list(PERMISSIONS_AI_ENV)}})
         ctx.ecrire_json(".claude/settings.json", reglages, "autoriser ai-env memory search/propose et status pour Claude Code")
         mode = mode_rappel(cfg)
         if mode == "non":
@@ -1044,8 +1200,9 @@ def conflit(outil, choisis):
     return None
 
 
-def installer_outil(ctx, outil, local, forcer=False):
+def installer_outil(ctx, outil, local, agents, forcer=False):
     oid = outil["id"]
+    claude = avec_claude(agents)
     deja = oid in local["configure"] and not forcer
     ctx.dire(f"\n{outil['nom']} — {outil['description']}")
     tel = outil.get("telemetrie") or {}
@@ -1069,7 +1226,7 @@ def installer_outil(ctx, outil, local, forcer=False):
         if present(outil["detecter"]):
             ctx.dire(f"  = déjà installé ({outil['detecter']})")
         else:
-            cmd = (outil.get("installer") or {}).get(plateforme())
+            cmd = remplacer((outil.get("installer") or {}).get(plateforme()), {"ai_env": str(ICI)})
             if not cmd:
                 ctx.dire(f"  ! installation automatique impossible ici. {outil.get('aide_installation', '')}".rstrip())
                 return False
@@ -1078,18 +1235,18 @@ def installer_outil(ctx, outil, local, forcer=False):
             if not ctx.executer(cmd, f"installer {outil['nom']} : {cmd}"):
                 return False
 
-    # 3. réglages Claude Code du projet
-    if outil.get("reglages"):
+    # 3. réglages Claude Code du projet (seulement si Claude Code est utilisé)
+    if outil.get("reglages") and claude:
         reglages = ctx.lire_json(".claude/settings.json")
         fusionner(reglages, outil["reglages"])
         ctx.ecrire_json(".claude/settings.json", reglages, f"réglages {oid} dans .claude/settings.json")
 
     # 4. serveur MCP
     if outil.get("mcp"):
-        installer_mcp(ctx, outil, valeurs)
+        installer_mcp(ctx, outil, valeurs, claude)
 
     # 5. plugin d'une marketplace
-    if outil.get("plugin"):
+    if outil.get("plugin") and claude:
         pl = outil["plugin"]
         reglages = ctx.lire_json(".claude/settings.json")
         fusionner(reglages, {
@@ -1100,7 +1257,10 @@ def installer_outil(ctx, outil, local, forcer=False):
 
     # 6. configuration sur cette machine (une seule fois, sauf avec module install), télémétrie
     configure = True
-    for cmd in ([] if deja else outil.get("configurer", [])):
+    sans = [] if deja else agents_sans_commande(outil, "configurer", agents)
+    if sans:
+        ctx.dire(f"  i rien à configurer pour {', '.join(sans)} : {outil['nom']} ne s'y branche pas automatiquement")
+    for cmd in ([] if deja else commandes_agents(outil, "configurer", agents)):
         configure = ctx.executer(remplacer(cmd, valeurs)) and configure
     if tel.get("desactiver") and not deja:
         if ctx.demander_oui(f"  Désactiver la télémétrie de {outil['nom']} ?", True):
@@ -1118,7 +1278,27 @@ def installer_outil(ctx, outil, local, forcer=False):
     return True
 
 
-def installer_mcp(ctx, outil, valeurs):
+def commandes_agents(outil, cle, agents):
+    """Commandes « configure »/« uninstall » : une liste pour tous, ou par assistant ({"*": [...], "copilot": [...]})."""
+    v = outil.get(cle) or []
+    if isinstance(v, dict):
+        v = v.get("*", []) + [c for a in (agents or ["claude-code"]) for c in v.get(a, [])]
+    return list(dict.fromkeys(remplacer(v, {"ai_env": str(ICI)})))
+
+
+def agents_sans_commande(outil, cle, agents):
+    v = outil.get(cle)
+    if not isinstance(v, dict) or v.get("*"):
+        return []
+    return [a for a in (agents or ["claude-code"]) if not v.get(a)]
+
+
+def avec_claude(agents):
+    """Les réglages .claude/ ne servent qu'à Claude Code (configuration sans liste d'assistants : Claude Code)."""
+    return "claude-code" in (agents or ["claude-code"])
+
+
+def installer_mcp(ctx, outil, valeurs, claude=True):
     m = outil["mcp"]
     config = remplacer(m["config"], valeurs)
     if m.get("portee", "projet") == "projet":
@@ -1128,9 +1308,13 @@ def installer_mcp(ctx, outil, valeurs):
         if mcp["mcpServers"].get(m["nom"]) != config:
             mcp["mcpServers"][m["nom"]] = config
             ctx.ecrire_json(".mcp.json", mcp, f"serveur MCP {m['nom']} dans .mcp.json")
-        reglages = ctx.lire_json(".claude/settings.json")
-        fusionner(reglages, {"enabledMcpjsonServers": [m["nom"]]})
-        ctx.ecrire_json(".claude/settings.json", reglages, f"approuver le serveur {m['nom']} pour ce projet")
+        if claude:
+            reglages = ctx.lire_json(".claude/settings.json")
+            fusionner(reglages, {"enabledMcpjsonServers": [m["nom"]]})
+            ctx.ecrire_json(".claude/settings.json", reglages, f"approuver le serveur {m['nom']} pour ce projet")
+    elif not claude:
+        ctx.dire(f"  ! serveur MCP {m['nom']} : enregistrement automatique prévu pour Claude Code seulement ; "
+                 "ajoutez-le dans la configuration MCP de votre assistant.")
     else:
         # portée locale : contient des secrets, stockée par Claude Code hors du dépôt (~/.claude.json)
         cmd = ["claude", "mcp", "add-json", m["nom"], json.dumps(config), "--scope", "local"]
@@ -1150,16 +1334,37 @@ def installer_mcp(ctx, outil, valeurs):
 
 
 # --- commandes : init, module -------------------------------------------------------------------
+def agents_installes():
+    return [aid for aid, progs in PROGRAMMES_AGENTS.items() if any(localiser(p)[0] for p in progs)]
+
+
+def lire_choix_agents(rep):
+    """« 2,4 », « copilot,gemini » ou « tous » (« all ») → liste d'assistants."""
+    ordre, choisis = list(AGENTS), []
+    for mot in re.split(r"[,\s]+", rep.strip().lower()):
+        if mot in ("tous", "all", "*", str(len(ordre) + 1)):
+            return ordre
+        if mot.isdigit() and 1 <= int(mot) <= len(ordre):
+            choisis.append(ordre[int(mot) - 1])
+        elif mot:
+            choisis.append(mot)
+    return choisis
+
+
 def demander_agents(ctx, args, cfg):
     if args.agents:
-        agents = [a.strip() for a in args.agents.split(",") if a.strip()]
-    elif cfg.get("agents"):
-        agents = cfg["agents"]
+        agents = lire_choix_agents(args.agents)
     elif ctx.oui:
-        agents = ["claude-code"]
+        agents = cfg.get("agents") or ["claude-code"]
     else:
-        rep = input(f"Assistants utilisés (séparés par des virgules) : {', '.join(AGENTS)} [claude-code] : ")
-        agents = [a.strip() for a in rep.split(",") if a.strip()] or ["claude-code"]
+        installes = agents_installes()
+        defaut = cfg.get("agents") or installes or ["claude-code"]
+        print("\nAssistants à préparer (fichiers de configuration créés pour eux seulement) :")
+        for i, (aid, a) in enumerate(AGENTS.items(), 1):
+            print(f"  {i}. {a['nom']:16}{' (installé)' if aid in installes else ''}")
+        print(f"  {len(AGENTS) + 1}. tous")
+        rep = input(f"Numéros ou noms, séparés par des virgules [{', '.join(defaut)}] : ")
+        agents = lire_choix_agents(rep) or list(defaut)
     inconnus = [a for a in agents if a not in AGENTS]
     if inconnus:
         raise Erreur(f"Assistant inconnu : {', '.join(inconnus)} (choix : {', '.join(AGENTS)})")
@@ -1207,14 +1412,17 @@ def cmd_init(ctx, args):
     if profil not in PROFILS:
         raise Erreur(f"Profil inconnu : {profil} (choix : {', '.join(PROFILS)})")
     agents = demander_agents(ctx, args, cfg)
+    retires = [a for a in cfg.get("agents", []) if a in AGENTS and a not in agents]
 
     ctx.dire("\nArborescence et instructions")
     creer_arborescence(ctx)
     fichier_config(ctx, profil, agents)
+    for aid in retires:
+        retirer_assistant(ctx, aid, cfg)
     cfg = ctx.config()
     cfg["agents"], cfg["profil"] = agents, profil
     creer_makefile(ctx)
-    ajouter_gitignore(ctx, [".ai/local/", ".claude/settings.local.json"])
+    ajouter_gitignore(ctx, [".ai/local/"] + ([".claude/settings.local.json"] if avec_claude(agents) else []))
     importer_architecture(ctx)
     generer_contexte(ctx, cfg)
 
@@ -1230,7 +1438,7 @@ def cmd_init(ctx, args):
             continue
         if not ctx.demander_oui(outil["question"], par_defaut):
             continue
-        if installer_outil(ctx, outil, local):
+        if installer_outil(ctx, outil, local, agents):
             choisis.add(oid)
             if oid not in modules:
                 modules.append(oid)
@@ -1249,7 +1457,7 @@ def cmd_module_install(ctx, args):
     if autre:
         raise Erreur(f"{outil['nom']} est incompatible avec {autre}, déjà installé. Retirez {autre} de {CONFIG} d'abord.")
     local = lire_etat_local(ctx)
-    if installer_outil(ctx, outil, local, forcer=True):
+    if installer_outil(ctx, outil, local, ctx.config()["agents"], forcer=True):
         ecrire_etat_local(ctx, local)
         if outil["id"] not in modules:
             ctx.maj_config("modules", modules + [outil["id"]])
@@ -1315,7 +1523,7 @@ def cmd_module_remove(ctx, args):
         ctx.ecrire_json(".claude/settings.json", reglages, f"retirer les réglages de {oid} de .claude/settings.json")
     local = lire_etat_local(ctx)
     if oid in local["configure"]:
-        for cmd in outil.get("retirer", []):
+        for cmd in commandes_agents(outil, "retirer", cfg["agents"]):
             if ctx.demander_oui(f"  Annuler sa configuration sur cette machine (« {cmd} ») ?", True):
                 ctx.executer(cmd)
         if not ctx.essai:
@@ -1370,9 +1578,7 @@ def nom_agent(args, ctx, saisi=False):
         return os.environ["AI_ENV_AGENT"]
     if saisi:
         return "human"
-    if os.environ.get("CLAUDECODE"):
-        return "claude-code"
-    return "unknown"   # une personne qui donne toutes les options peut préciser --agent human
+    return assistant_detecte() or "unknown"   # une personne qui donne toutes les options peut préciser --agent human
 
 
 def lire_corps(ctx, args):
@@ -1429,19 +1635,121 @@ def cmd_memory_propose(ctx, args):
     return 0
 
 
+def sections_markdown(texte, niveau):
+    """Découpe un document Markdown aux titres du niveau donné (2 = « ## ») : [(titre, corps)]."""
+    marque = "#" * niveau + " "
+    sections, titre, corps, bloc_code = [], None, [], False
+    for ligne in texte.splitlines():
+        if ligne.lstrip().startswith("```"):
+            bloc_code = not bloc_code
+        if not bloc_code and ligne.startswith(marque):
+            if titre:
+                sections.append((titre, "\n".join(corps).strip()))
+            titre, corps = ligne[len(marque):].strip(), []
+        elif titre is not None:
+            corps.append(ligne)
+    if titre:
+        sections.append((titre, "\n".join(corps).strip()))
+    return sections
+
+
+def cmd_memory_import(ctx, args):
+    """Un document existant (décisions, journal de lot…) → une proposition par section, toutes relues par un humain."""
+    p = Path(args.fichier)
+    if not p.is_absolute():
+        p = ctx.chemin(p) if ctx.chemin(p).is_file() else Path.cwd() / p
+    if not p.is_file():
+        raise Erreur(f"Fichier introuvable : {args.fichier}")
+    rel = ctx.rel(p.resolve())
+    tags = lire_tags(args.tags)
+    deja = {c.get("source") for c in connaissances(ctx)}
+    ids, faits, ecartes = [], 0, []
+    for titre, corps in sections_markdown(p.read_text(encoding="utf-8"), args.niveau):
+        source = f"{rel}#{slug(titre)}"
+        if not corps:
+            continue
+        if source in deja:
+            ecartes.append((titre, "déjà importée"))
+            continue
+        m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", titre)
+        c = {"categorie": args.categorie, "titre": titre, "source": source, "corps": corps, "statut": "actif",
+             "date": m.group(1) if m else aujourdhui(), "agent": nom_agent(args, ctx, ctx.tty and not assistant_detecte()),
+             "fichiers": [rel], "remplace": None, "tags": tags}
+        pb = controles(ctx, c)
+        if pb:
+            ecartes.append((titre, " ; ".join(pb)))
+            continue
+        c["id"] = prochain_id(ctx, args.categorie, ids)
+        ids.append(c["id"])
+        ctx.ecrire(f"{PROP}/{nom_fichier(c)}", texte_connaissance(c), f"proposer {c['id']} : {titre}")
+        faits += 1
+    for titre, raison in ecartes:
+        print(f"  - écartée « {titre} » : {raison}")
+    if not faits and not ecartes:
+        print(f"Aucune section de niveau {args.niveau} avec du texte dans {rel}.")
+        return 0
+    print(f"{faits} proposition(s) depuis {rel}, en attente de relecture humaine : ai-env memory review")
+    return 0
+
+
+def largeur_terminal():
+    return max(60, min(shutil.get_terminal_size((100, 24)).columns, 120))
+
+
+def afficher_entete(c, i, n, quoi):
+    largeur = largeur_terminal()
+    print("\n" + "─" * largeur)
+    print(f"{quoi} {i}/{n}  ·  {c['id']}")
+    print(f"» {c.get('titre')}")
+    print()
+    cat = c.get("categorie")
+    afficher_champs([("Catégorie", f"{cat} ({DESCRIPTIONS_CAT[cat]})" if cat in DESCRIPTIONS_CAT else cat)])
+
+
+def afficher_champs(champs):
+    largeur = largeur_terminal()
+    for nom, valeur in champs:
+        if valeur:
+            lignes = textwrap.wrap(str(valeur), largeur - 15) or [""]
+            print(f"  {nom:<11}  {lignes[0]}")
+            for l in lignes[1:]:
+                print(f"  {'':<11}  {l}")
+
+
+def afficher_corps(texte):
+    largeur = largeur_terminal()
+    print()
+    for l in texte.strip().splitlines():
+        for morceau in textwrap.wrap(l, largeur - 6, subsequent_indent="  ") or [""]:
+            print(f"  │ {morceau}")
+
+
+def choisir(options):
+    """Menu une option par ligne ; renvoie la touche choisie. options : [(touche, libellé)]."""
+    print("\n  Que faire ?")
+    for touche, libelle in options:
+        print(f"    {touche}  {libelle}")
+    touches = [t for t, _ in options]
+    invite = f"  Votre choix [{'/'.join(touches)}] : "
+    while True:
+        rep = input(invite).strip().lower()[:1]
+        if rep in touches:
+            return rep
+        print(f"  Taper une des lettres : {', '.join(touches)}.")
+
+
 def afficher_proposition(ctx, c, i, n):
-    print(f"\n[{i}/{n}] {c['id']} ({c.get('categorie')}) — {c.get('titre')}")
-    print(f"  source : {c.get('source')}   agent : {c.get('agent', '?')}   date : {c.get('date', '?')}")
-    if c.get("fichiers"):
-        print(f"  fichiers : {', '.join(c['fichiers'])}")
-    if c.get("tags"):
-        print(f"  étiquettes : {', '.join(c['tags'])}")
-    if c.get("remplace"):
-        print(f"  remplace : {c['remplace']}")
-    for l in c.get("corps", "").strip().splitlines():
-        print(f"  │ {l}")
+    afficher_entete(c, i, n, "Proposition")
+    afficher_champs([("Source", c.get("source")),
+                     ("Agent", f"{c.get('agent', '?')}  ·  {c.get('date', '?')}"),
+                     ("Fichiers", ", ".join(c.get("fichiers") or [])),
+                     ("Étiquettes", ", ".join(c.get("tags") or [])),
+                     ("Remplace", c.get("remplace"))])
+    afficher_corps(c.get("corps", ""))
     avert = []
     remarques = controles(ctx, c, ignorer=c["chemin"], avertissements=avert) + avert
+    if remarques:
+        print()
     for p in remarques:
         print(f"  ! {p}")
     return remarques
@@ -1515,13 +1823,14 @@ def revoir(ctx, args, cfg):
         if not ctx.tty:
             raise Erreur("La relecture est humaine : lancer dans un terminal, ou --confirm ID / --archive ID.")
         for n, (c, raison) in enumerate(liste, 1):
-            print(f"\n[{n}/{len(liste)}] {c['id']} ({c.get('categorie')}) — {c.get('titre')}\n  à revoir : {raison}")
-            for l in c.get("corps", "").strip().splitlines():
-                print(f"  │ {l}")
-            while True:
-                rep = input("  [c]onfirmer, [m]ettre à jour, [a]rchiver, [p]asser, [q]uitter ? ").strip().lower()[:1]
-                if rep in ("c", "m", "a", "p", "q"):
-                    break
+            afficher_entete(c, n, len(liste), "Connaissance à revoir")
+            afficher_champs([("À revoir", raison)])
+            afficher_corps(c.get("corps", ""))
+            rep = choisir([("c", "Confirmer : elle est toujours juste"),
+                           ("m", "Mettre à jour le texte"),
+                           ("a", "Archiver : elle n'est plus valable"),
+                           ("p", "Passer : décider plus tard"),
+                           ("q", "Quitter")])
             if rep == "q":
                 break
             if rep == "c":
@@ -1548,6 +1857,10 @@ def revoir(ctx, args, cfg):
 
 def cmd_memory_review(ctx, args):
     cfg = ctx.config()
+    assistant = assistant_detecte()
+    if assistant:
+        raise Erreur(f"La relecture est humaine : lancée depuis {assistant}, elle est refusée. "
+                     "Lancer ai-env memory review dans votre propre terminal.")
     if args.a_revoir:
         return revoir(ctx, args, cfg)
     props = connaissances(ctx, ("propose",))
@@ -1574,6 +1887,8 @@ def cmd_memory_review(ctx, args):
             return 0
         if not ctx.tty:
             raise Erreur("La relecture est humaine : lancer dans un terminal, ou --accept ID / --reject ID --reason \"…\".")
+        print(f"{len(props)} proposition(s) en attente. Accepter = publier dans la mémoire du projet "
+              f"({MEM}/<catégorie>/) ; refuser = classer dans .ai/inbox/rejected/ avec la raison.")
         tout = set()   # catégories en « tout accepter »
         for n, c in enumerate(props, 1):
             if c.get("categorie") in tout:
@@ -1583,11 +1898,15 @@ def cmd_memory_review(ctx, args):
                     acceptees += 1
                     continue
             remarques = afficher_proposition(ctx, c, n, len(props))
-            invite = f"  [a]ccepter, [t]out accepter ({c.get('categorie')}), [r]efuser, [p]asser, [q]uitter ? "
-            while True:
-                rep = input(invite).strip().lower()[:1]
-                if rep in ("a", "t", "r", "p", "q"):
-                    break
+            suivantes = sum(1 for x in props[n:] if x.get("categorie") == c.get("categorie"))
+            options = [("a", "Accepter celle-ci")]
+            if suivantes:
+                options.append(("t", f"Accepter celle-ci et les {suivantes} suivante(s) "
+                                     f"de la même catégorie ({c.get('categorie')})"))
+            rep = choisir(options + [
+                           ("r", "Refuser celle-ci (une raison sera demandée)"),
+                           ("p", "Passer : la laisser en attente"),
+                           ("q", "Quitter")])
             if rep == "q":
                 break
             if rep == "t":
@@ -1670,7 +1989,7 @@ SEUIL_COMMITS = 5   # commits hors .ai/ depuis la dernière connaissance au-del�
 
 
 def commits_sans_memoire(ctx):
-    """Commits hors .ai/ depuis le dernier changement de la mémoire (ou depuis l'installation d'ai-env)."""
+    """Commits hors fichiers gérés par ai-env depuis le dernier changement de la mémoire (ou depuis l'installation d'ai-env)."""
     if not ctx.est_depot_git():
         return 0
     depuis = ctx.git("log", "-1", "--format=%H", "--", MEM, ".ai/inbox").stdout.strip()
@@ -1678,7 +1997,7 @@ def commits_sans_memoire(ctx):
         depuis = (ctx.git("log", "--diff-filter=A", "--format=%H", "--", CONFIG).stdout.split() or [""])[-1]
     if not depuis:
         return 0
-    r = ctx.git("rev-list", "--count", f"{depuis}..HEAD", "--", ".", ":(exclude).ai")
+    r = ctx.git("rev-list", "--count", f"{depuis}..HEAD", "--", ".", *(f":(exclude){g}" for g in GERES))
     return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
 
 
@@ -1868,7 +2187,7 @@ def activite_session(transcript):
             entree = b.get("input") or {}
             if b.get("name") in OUTILS_EDITION:
                 chemin = str(entree.get("file_path") or entree.get("notebook_path") or "")
-                if "/.ai/" not in chemin:
+                if not chemin_gere(chemin):
                     modifies.add(chemin)
             elif b.get("name") == "Bash" and "ai-env memory propose" in str(entree.get("command", "")):
                 propose = True
@@ -1890,14 +2209,14 @@ def lire_entree_hook():
 
 
 def changements_git(ctx):
-    """(fichiers modifiés hors .ai/, mémoire touchée) d'après git status : pour les assistants dont on ne lit pas le transcript."""
-    r = ctx.git("status", "--porcelain")
+    """(fichiers modifiés hors fichiers gérés par ai-env, mémoire touchée) d'après git status : pour les assistants dont on ne lit pas le transcript."""
+    r = ctx.git("status", "--porcelain", "--untracked-files=all")
     dehors, memoire = set(), False
     for l in r.stdout.splitlines():
         chemin = l[3:].split(" -> ")[-1].strip('"')
         if chemin.startswith((".ai/memory", ".ai/inbox")):
             memoire = True
-        elif not chemin.startswith(".ai/"):
+        elif not chemin_gere(chemin) and chemin.rstrip("/") != ".ai":
             dehors.add(chemin)
     return dehors, memoire
 
@@ -1956,6 +2275,19 @@ def cmd_hook_stop(ctx, args):
 PROTEGES = (MEM, ".ai/inbox")
 ECRITURE_BASH = re.compile(r"(?<![<>&\d])>{1,2}(?!&)|\btee\b|\bsed\b[^|;&]*\s-i|\b(mv|cp|rm|touch|truncate|install|ln|dd)\b"
                            r"|\bpython3?\b|\bperl\b|\bnode\b|\bruby\b")
+# PowerShell et cmd (Copilot CLI sous Windows) : cmdlets d'écriture, leurs alias, appels .NET
+ECRITURE_PS = re.compile(r"(?<![\w.\\/:-])(set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item"
+                         r"|clear-content|set-item|export-\w+|sc|ac|ni|ri|del|erase|rd|rmdir|mi|move|cpi|copy|ren|rni"
+                         r"|clc|md|mkdir|py)(?![\w.\\/:-])|\[(system\.)?io\.(file|directory)\]::", re.I)
+LECTEURS = {"grep", "rg", "findstr", "select-string", "sls", "cat", "get-content", "gc", "type"}
+CHEMIN_PROTEGE = re.compile(r"\.ai[\\/]+(memory|inbox)", re.I)
+
+
+def premier_mot(commande):
+    """Nom du programme lancé (sans dossier ni guillemets), en acceptant les chemins Windows et l'opérateur & de PowerShell."""
+    r = re.match(r"""\s*(?:&\s*)?(?:"([^"]*)"|'([^']*)'|(\S+))""", commande)
+    mot = next((g for g in r.groups() if g), "") if r else ""
+    return re.split(r"[\\/]", mot)[-1].lower()
 
 
 def touche_memoire(ctx, chemin):
@@ -1971,13 +2303,15 @@ def bash_ecrit_memoire(commande):
     """Vrai si une commande shell semble écrire dans .ai/memory ou .ai/inbox sans passer par ai-env."""
     for morceau in re.split(r"&&|\|\||;|\||\n", commande):
         m = morceau.strip()
-        premier = (shlex.split(m, posix=True)[:1] or [""])[0] if m else ""
-        if Path(premier).name == "ai-env" or re.match(r"python3?\s+\S*ai-env(\s|$)", m):
+        if premier_mot(m) in ("ai-env", "ai-env.cmd") or re.match(
+                r"""(?:&\s*)?\S*?(python3?|py)(\.exe)?["']?\s+["']?\S*ai-env["']?(\s|$)""", m, re.I):
             continue
-        if not re.search(r"\.ai/(memory|inbox)", m):
+        if not CHEMIN_PROTEGE.search(m):
             continue
-        sans_redir = re.sub(r"\d?>&\d|[12]?>\s*/dev/null", "", m)
-        if ECRITURE_BASH.search(sans_redir):
+        sans_redir = re.sub(r"\d?>&\d|[12]?>\s*/dev/null|[1-6*]?>\s*\$null", "", m, flags=re.I)
+        # « grep copy .ai/memory/… » : mot cherché, pas une écriture (sauf sous-commande : $(…), {…}, `…`, & …)
+        lecture = premier_mot(m) in LECTEURS and not re.search(r"[({`&]", sans_redir)
+        if ECRITURE_BASH.search(sans_redir) or (not lecture and ECRITURE_PS.search(sans_redir)):
             return True
     return False
 
@@ -2278,12 +2612,19 @@ def hooks_de(fichier):
         return {}
     res = {}
     for evt, groupes in (d.get("hooks") or {}).items():
-        for g in groupes:
-            # la protection de la mémoire d'ai-env refuse, elle ne réécrit pas les commandes
-            if all(h.get("command") in (HOOK_PRETOOL,) + ANCIENS_HOOK_PRETOOL for h in g.get("hooks", [])) and g.get("hooks"):
-                res.setdefault(evt, []).append("protection ai-env")
+        for g in (groupes if isinstance(groupes, list) else []):
+            if not isinstance(g, dict):
                 continue
-            res.setdefault(evt, []).append(g.get("matcher", "*") or "*")
+            # Claude, Gemini, Codex : groupes avec matcher et liste de hooks ; Copilot, Cursor : une commande par entrée
+            cmds = [str(h.get("command") or "") for h in g["hooks"]] if g.get("hooks") else \
+                   [str(g.get("command") or g.get("bash") or g.get("powershell") or "")]
+            # la protection de la mémoire d'ai-env refuse, elle ne réécrit pas les commandes
+            if all("ai-env hook pretool" in c for c in cmds):
+                res.setdefault(evt, []).append("protection ai-env")
+            elif all("ai-env hook stop" in c for c in cmds):
+                res.setdefault(evt, []).append("rappel ai-env")
+            else:
+                res.setdefault(evt, []).append(g.get("matcher", "*") or "*")
     return res
 
 
@@ -2362,6 +2703,12 @@ def cmd_doctor(ctx, args):
     print("\nHooks par événement (projet et utilisateur)")
     sources = {"projet": ctx.chemin(".claude/settings.json"), "local": ctx.chemin(".claude/settings.local.json"),
                "utilisateur": Path.home() / ".claude" / "settings.json"}
+    for aid in cfg["agents"]:
+        if aid != "claude-code" and FICHIERS_HOOKS.get(aid):
+            sources[aid] = ctx.chemin(FICHIERS_HOOKS[aid])
+    if "copilot" in cfg["agents"]:   # hooks utilisateur de Copilot CLI (rtk init -g --copilot)
+        for f in sorted((Path.home() / ".copilot" / "hooks").glob("*.json")):
+            sources[f"copilot utilisateur {f.stem}"] = f
     par_evt = {}
     for nom, f in sources.items():
         for evt, matchers in hooks_de(f).items():
@@ -2438,7 +2785,7 @@ def cmd_doctor(ctx, args):
                             alertes.append(f"{rel} semble contenir un secret ({mot}) : il serait versionné")
                             break
     gi = ctx.lire(".gitignore")
-    for l in (".claude/settings.local.json", ".ai/local/"):
+    for l in ([".claude/settings.local.json"] if avec_claude(cfg["agents"]) else []) + [".ai/local/"]:
         if l not in gi.splitlines():
             alertes.append(f"{l} n'est pas ignoré par git")
     print("  " + ("à revoir (voir alertes)" if any("secret" in a or "ignoré par git" in a for a in alertes) else "rien de suspect"))
@@ -2468,7 +2815,7 @@ def main(argv=None):
 
     i = s.add_parser("init", parents=[commun], help="questions puis installation")
     i.add_argument("--profile", dest="profil", choices=PROFILS)
-    i.add_argument("--agents", help=f"assistants séparés par des virgules ({', '.join(AGENTS)})")
+    i.add_argument("--agents", help=f"assistants séparés par des virgules ({', '.join(AGENTS)}) ou « tous »")
     s.add_parser("doctor", parents=[commun], help="bilan complet")
     s.add_parser("status", parents=[commun], help="résumé court")
     s.add_parser("update", parents=[commun], help="mettre à jour ai-env puis régénérer")
@@ -2502,6 +2849,13 @@ def main(argv=None):
     pr.add_argument("--replaces", metavar="ID", dest="remplace", help="id de la connaissance que celle-ci rend périmée")
     pr.add_argument("--tags", metavar="TAGS", help="étiquettes séparées par des virgules (ex. devis,ticket)")
     pr.add_argument("--agent", metavar="AGENT", help="nom de l'assistant (sinon deviné)")
+    im = me.add_parser("import", parents=[commun], help="proposer chaque section d'un document Markdown existant")
+    im.add_argument("fichier", metavar="file")
+    im.add_argument("--category", dest="categorie", choices=list(CATEGORIES), default="decisions")
+    im.add_argument("--tags", metavar="TAGS", help="étiquettes posées sur chaque proposition (ex. lot-11)")
+    im.add_argument("--level", dest="niveau", type=int, choices=range(1, 7), default=2, metavar="N",
+                    help="niveau des titres qui délimitent les sections (2 = « ## », par défaut)")
+    im.add_argument("--agent", metavar="AGENT", help="auteur (sinon deviné)")
     rv = me.add_parser("review", parents=[commun], help="relire les propositions")
     rv.add_argument("--accept", dest="accepter", action="append", metavar="ID")
     rv.add_argument("--reject", dest="refuser", action="append", metavar="ID")
@@ -2530,6 +2884,7 @@ def main(argv=None):
         ("context", "generate"): cmd_context_generate, ("hook", "stop"): cmd_hook_stop,
         ("hook", "pretool"): cmd_hook_pretool, ("hook", "pre-commit"): cmd_hook_precommit,
         ("memory", "search"): cmd_memory_search, ("memory", "propose"): cmd_memory_propose,
+        ("memory", "import"): cmd_memory_import,
         ("memory", "review"): cmd_memory_review, ("memory", "archive"): cmd_memory_archive,
     }
     code = table[(commande, action)](ctx, args)
