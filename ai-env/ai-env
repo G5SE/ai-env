@@ -31,6 +31,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 import unicodedata
 from pathlib import Path
 
@@ -100,6 +101,9 @@ OUTILS_EDITION = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 CATEGORIES = {"architecture": "arc", "decisions": "dec", "operations": "ope", "experiences": "exp"}
 TITRES_CAT = {"architecture": "Architecture", "decisions": "Décisions", "operations": "Opérations", "experiences": "Expériences"}
+DESCRIPTIONS_CAT = {"architecture": "comment le projet est construit", "decisions": "les choix à respecter",
+                    "operations": "comment faire : lancer, tester, déployer",
+                    "experiences": "pièges rencontrés et solutions"}
 STATUTS = ("actif", "perime", "archive")
 CHAMPS = ["id", "titre", "categorie", "statut", "date", "verifie", "agent", "source", "fichiers", "tags", "remplace", "raison_refus"]
 
@@ -1688,19 +1692,64 @@ def cmd_memory_import(ctx, args):
     return 0
 
 
+def largeur_terminal():
+    return max(60, min(shutil.get_terminal_size((100, 24)).columns, 120))
+
+
+def afficher_entete(c, i, n, quoi):
+    largeur = largeur_terminal()
+    print("\n" + "─" * largeur)
+    print(f"{quoi} {i}/{n}  ·  {c['id']}")
+    print(f"» {c.get('titre')}")
+    print()
+    cat = c.get("categorie")
+    afficher_champs([("Catégorie", f"{cat} ({DESCRIPTIONS_CAT[cat]})" if cat in DESCRIPTIONS_CAT else cat)])
+
+
+def afficher_champs(champs):
+    largeur = largeur_terminal()
+    for nom, valeur in champs:
+        if valeur:
+            lignes = textwrap.wrap(str(valeur), largeur - 15) or [""]
+            print(f"  {nom:<11}  {lignes[0]}")
+            for l in lignes[1:]:
+                print(f"  {'':<11}  {l}")
+
+
+def afficher_corps(texte):
+    largeur = largeur_terminal()
+    print()
+    for l in texte.strip().splitlines():
+        for morceau in textwrap.wrap(l, largeur - 6, subsequent_indent="  ") or [""]:
+            print(f"  │ {morceau}")
+
+
+def choisir(options):
+    """Menu une option par ligne ; renvoie la touche choisie. options : [(touche, libellé)]."""
+    print("\n  Que faire ?")
+    for touche, libelle in options:
+        print(f"    {touche}  {libelle}")
+    touches = [t for t, _ in options]
+    invite = f"  Votre choix [{'/'.join(touches)}] : "
+    while True:
+        rep = input(invite).strip().lower()[:1]
+        if rep in touches:
+            return rep
+        print(f"  Taper une des lettres : {', '.join(touches)}.")
+
+
 def afficher_proposition(ctx, c, i, n):
-    print(f"\n[{i}/{n}] {c['id']} ({c.get('categorie')}) — {c.get('titre')}")
-    print(f"  source : {c.get('source')}   agent : {c.get('agent', '?')}   date : {c.get('date', '?')}")
-    if c.get("fichiers"):
-        print(f"  fichiers : {', '.join(c['fichiers'])}")
-    if c.get("tags"):
-        print(f"  étiquettes : {', '.join(c['tags'])}")
-    if c.get("remplace"):
-        print(f"  remplace : {c['remplace']}")
-    for l in c.get("corps", "").strip().splitlines():
-        print(f"  │ {l}")
+    afficher_entete(c, i, n, "Proposition")
+    afficher_champs([("Source", c.get("source")),
+                     ("Agent", f"{c.get('agent', '?')}  ·  {c.get('date', '?')}"),
+                     ("Fichiers", ", ".join(c.get("fichiers") or [])),
+                     ("Étiquettes", ", ".join(c.get("tags") or [])),
+                     ("Remplace", c.get("remplace"))])
+    afficher_corps(c.get("corps", ""))
     avert = []
     remarques = controles(ctx, c, ignorer=c["chemin"], avertissements=avert) + avert
+    if remarques:
+        print()
     for p in remarques:
         print(f"  ! {p}")
     return remarques
@@ -1774,13 +1823,14 @@ def revoir(ctx, args, cfg):
         if not ctx.tty:
             raise Erreur("La relecture est humaine : lancer dans un terminal, ou --confirm ID / --archive ID.")
         for n, (c, raison) in enumerate(liste, 1):
-            print(f"\n[{n}/{len(liste)}] {c['id']} ({c.get('categorie')}) — {c.get('titre')}\n  à revoir : {raison}")
-            for l in c.get("corps", "").strip().splitlines():
-                print(f"  │ {l}")
-            while True:
-                rep = input("  [c]onfirmer, [m]ettre à jour, [a]rchiver, [p]asser, [q]uitter ? ").strip().lower()[:1]
-                if rep in ("c", "m", "a", "p", "q"):
-                    break
+            afficher_entete(c, n, len(liste), "Connaissance à revoir")
+            afficher_champs([("À revoir", raison)])
+            afficher_corps(c.get("corps", ""))
+            rep = choisir([("c", "Confirmer : elle est toujours juste"),
+                           ("m", "Mettre à jour le texte"),
+                           ("a", "Archiver : elle n'est plus valable"),
+                           ("p", "Passer : décider plus tard"),
+                           ("q", "Quitter")])
             if rep == "q":
                 break
             if rep == "c":
@@ -1837,6 +1887,8 @@ def cmd_memory_review(ctx, args):
             return 0
         if not ctx.tty:
             raise Erreur("La relecture est humaine : lancer dans un terminal, ou --accept ID / --reject ID --reason \"…\".")
+        print(f"{len(props)} proposition(s) en attente. Accepter = publier dans la mémoire du projet "
+              f"({MEM}/<catégorie>/) ; refuser = classer dans .ai/inbox/rejected/ avec la raison.")
         tout = set()   # catégories en « tout accepter »
         for n, c in enumerate(props, 1):
             if c.get("categorie") in tout:
@@ -1846,11 +1898,15 @@ def cmd_memory_review(ctx, args):
                     acceptees += 1
                     continue
             remarques = afficher_proposition(ctx, c, n, len(props))
-            invite = f"  [a]ccepter, [t]out accepter ({c.get('categorie')}), [r]efuser, [p]asser, [q]uitter ? "
-            while True:
-                rep = input(invite).strip().lower()[:1]
-                if rep in ("a", "t", "r", "p", "q"):
-                    break
+            suivantes = sum(1 for x in props[n:] if x.get("categorie") == c.get("categorie"))
+            options = [("a", "Accepter celle-ci")]
+            if suivantes:
+                options.append(("t", f"Accepter celle-ci et les {suivantes} suivante(s) "
+                                     f"de la même catégorie ({c.get('categorie')})"))
+            rep = choisir(options + [
+                           ("r", "Refuser celle-ci (une raison sera demandée)"),
+                           ("p", "Passer : la laisser en attente"),
+                           ("q", "Quitter")])
             if rep == "q":
                 break
             if rep == "t":
