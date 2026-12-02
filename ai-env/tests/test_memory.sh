@@ -177,7 +177,7 @@ os.waitpid(pid, 0)
 PY
 }
 pty "t" python3 "$AE" --dir "$P" --catalog "$CAT" memory review --category decisions > "$T/rv1.txt"
-verifie_unix "« t » accepte la catégorie entière en une touche" 'grep -q "3 acceptée(s), 0 refusée(s), 0 en attente" "$T/rv1.txt" && [ "$(grep -c "\[a\]ccepter" "$T/rv1.txt")" = 1 ]'
+verifie_unix "« t » accepte la catégorie entière en une touche" 'grep -q "3 acceptée(s), 0 refusée(s), 0 en attente" "$T/rv1.txt" && [ "$(grep -c "Que faire ?" "$T/rv1.txt")" = 1 ]'
 verifie "--category : les autres catégories restent en attente" 'ls "$P/.ai/inbox/proposed/" | grep -q "^arc-002-" && ! grep -q "Schéma réseau" "$T/rv1.txt"'
 ae memory review --accept arc-002 > /dev/null
 pty "experiences,Fait tapé par une personne,terminal,Saisi à la main.," python3 "$AE" --dir "$P" --catalog "$CAT" memory propose > /dev/null
