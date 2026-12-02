@@ -1956,6 +1956,18 @@ def cmd_hook_stop(ctx, args):
 PROTEGES = (MEM, ".ai/inbox")
 ECRITURE_BASH = re.compile(r"(?<![<>&\d])>{1,2}(?!&)|\btee\b|\bsed\b[^|;&]*\s-i|\b(mv|cp|rm|touch|truncate|install|ln|dd)\b"
                            r"|\bpython3?\b|\bperl\b|\bnode\b|\bruby\b")
+# PowerShell et cmd (Copilot CLI sous Windows) : cmdlets d'écriture, leurs alias, appels .NET
+ECRITURE_PS = re.compile(r"(?<![\w.\\/:-])(set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item"
+                         r"|clear-content|set-item|export-\w+|sc|ac|ni|ri|del|erase|rd|rmdir|mi|move|cpi|copy|ren|rni"
+                         r"|clc|md|mkdir|py)(?![\w.\\/:-])|\[(system\.)?io\.(file|directory)\]::", re.I)
+CHEMIN_PROTEGE = re.compile(r"\.ai[\\/]+(memory|inbox)", re.I)
+
+
+def premier_mot(commande):
+    """Nom du programme lancé (sans dossier ni guillemets), en acceptant les chemins Windows et l'opérateur & de PowerShell."""
+    r = re.match(r"""\s*(?:&\s*)?(?:"([^"]*)"|'([^']*)'|(\S+))""", commande)
+    mot = next((g for g in r.groups() if g), "") if r else ""
+    return re.split(r"[\\/]", mot)[-1].lower()
 
 
 def touche_memoire(ctx, chemin):
@@ -1971,13 +1983,13 @@ def bash_ecrit_memoire(commande):
     """Vrai si une commande shell semble écrire dans .ai/memory ou .ai/inbox sans passer par ai-env."""
     for morceau in re.split(r"&&|\|\||;|\||\n", commande):
         m = morceau.strip()
-        premier = (shlex.split(m, posix=True)[:1] or [""])[0] if m else ""
-        if Path(premier).name == "ai-env" or re.match(r"python3?\s+\S*ai-env(\s|$)", m):
+        if premier_mot(m) in ("ai-env", "ai-env.cmd") or re.match(
+                r"""(?:&\s*)?\S*?(python3?|py)(\.exe)?["']?\s+["']?\S*ai-env["']?(\s|$)""", m, re.I):
             continue
-        if not re.search(r"\.ai/(memory|inbox)", m):
+        if not CHEMIN_PROTEGE.search(m):
             continue
-        sans_redir = re.sub(r"\d?>&\d|[12]?>\s*/dev/null", "", m)
-        if ECRITURE_BASH.search(sans_redir):
+        sans_redir = re.sub(r"\d?>&\d|[12]?>\s*/dev/null|[1-6*]?>\s*\$null", "", m, flags=re.I)
+        if ECRITURE_BASH.search(sans_redir) or ECRITURE_PS.search(sans_redir):
             return True
     return False
 
@@ -2278,12 +2290,19 @@ def hooks_de(fichier):
         return {}
     res = {}
     for evt, groupes in (d.get("hooks") or {}).items():
-        for g in groupes:
-            # la protection de la mémoire d'ai-env refuse, elle ne réécrit pas les commandes
-            if all(h.get("command") in (HOOK_PRETOOL,) + ANCIENS_HOOK_PRETOOL for h in g.get("hooks", [])) and g.get("hooks"):
-                res.setdefault(evt, []).append("protection ai-env")
+        for g in (groupes if isinstance(groupes, list) else []):
+            if not isinstance(g, dict):
                 continue
-            res.setdefault(evt, []).append(g.get("matcher", "*") or "*")
+            # Claude, Gemini, Codex : groupes avec matcher et liste de hooks ; Copilot, Cursor : une commande par entrée
+            cmds = [str(h.get("command") or "") for h in g["hooks"]] if g.get("hooks") else \
+                   [str(g.get("command") or g.get("bash") or g.get("powershell") or "")]
+            # la protection de la mémoire d'ai-env refuse, elle ne réécrit pas les commandes
+            if all("ai-env hook pretool" in c for c in cmds):
+                res.setdefault(evt, []).append("protection ai-env")
+            elif all("ai-env hook stop" in c for c in cmds):
+                res.setdefault(evt, []).append("rappel ai-env")
+            else:
+                res.setdefault(evt, []).append(g.get("matcher", "*") or "*")
     return res
 
 
@@ -2362,6 +2381,9 @@ def cmd_doctor(ctx, args):
     print("\nHooks par événement (projet et utilisateur)")
     sources = {"projet": ctx.chemin(".claude/settings.json"), "local": ctx.chemin(".claude/settings.local.json"),
                "utilisateur": Path.home() / ".claude" / "settings.json"}
+    for aid in cfg["agents"]:
+        if aid != "claude-code" and FICHIERS_HOOKS.get(aid):
+            sources[aid] = ctx.chemin(FICHIERS_HOOKS[aid])
     par_evt = {}
     for nom, f in sources.items():
         for evt, matchers in hooks_de(f).items():
