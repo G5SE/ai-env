@@ -442,7 +442,9 @@ class Contexte:
         self.essai = args.essai
         self.tty = entree_terminal() and not assistant_detecte()
         if questions and not self.oui and not self.tty:
-            raise Erreur("Pas de terminal pour poser les questions : relancer avec --yes (réponses par défaut) ou --dry-run.")
+            if not self.essai:
+                raise Erreur("Pas de terminal pour poser les questions : relancer avec --yes (réponses par défaut) ou --dry-run.")
+            self.oui = True
         self.echecs = []
         self.catalogue = charger_catalogue(Path(args.catalogue) if args.catalogue else ICI / "catalog")
 
@@ -2498,6 +2500,9 @@ def cmd_doctor(ctx, args):
     for aid in cfg["agents"]:
         if aid != "claude-code" and FICHIERS_HOOKS.get(aid):
             sources[aid] = ctx.chemin(FICHIERS_HOOKS[aid])
+    if "copilot" in cfg["agents"]:   # hooks utilisateur de Copilot CLI (rtk init -g --copilot)
+        for f in sorted((Path.home() / ".copilot" / "hooks").glob("*.json")):
+            sources[f"copilot utilisateur {f.stem}"] = f
     par_evt = {}
     for nom, f in sources.items():
         for evt, matchers in hooks_de(f).items():
@@ -2574,7 +2579,7 @@ def cmd_doctor(ctx, args):
                             alertes.append(f"{rel} semble contenir un secret ({mot}) : il serait versionné")
                             break
     gi = ctx.lire(".gitignore")
-    for l in (".claude/settings.local.json", ".ai/local/"):
+    for l in ([".claude/settings.local.json"] if avec_claude(cfg["agents"]) else []) + [".ai/local/"]:
         if l not in gi.splitlines():
             alertes.append(f"{l} n'est pas ignoré par git")
     print("  " + ("à revoir (voir alertes)" if any("secret" in a or "ignoré par git" in a for a in alertes) else "rien de suspect"))

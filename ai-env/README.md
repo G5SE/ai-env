@@ -33,7 +33,7 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis instal
 | `ai-env sync` | commit de la mémoire, `git pull --rebase`, envoi seulement sur accord (`--push`) |
 | `ai-env hook stop` / `pretool` / `pre-commit` | appelés par les hooks des assistants et de Git : rappel de fin de session, protection et vérification de la mémoire |
 
-Options communes : `--dir`, `--yes` (réponses par défaut), `--dry-run` (ne change rien), `--catalog`. Pour `init` : `--profile minimal|solo|team`, `--agents claude-code,codex,…`. Pour `memory propose` : `--category`, `--title`, `--source`, `--text`, `--files`, `--tags`, `--replaces`, `--agent`.
+Options communes : `--dir`, `--yes` (réponses par défaut), `--dry-run` (ne change rien ; sans terminal, réponses par défaut), `--catalog`. Pour `init` : `--profile minimal|solo|team`, `--agents claude-code,codex,…`. Pour `memory propose` : `--category`, `--title`, `--source`, `--text`, `--files`, `--tags`, `--replaces`, `--agent`.
 
 Les noms techniques (options, clés de `config.yaml`, champs des connaissances et du catalogue) sont en anglais ; les messages et la documentation sont en français. Un projet préparé avec les anciens noms français est converti par `ai-env context generate`.
 
@@ -162,7 +162,7 @@ Profils : **minimal** = permissions + rtk ; **solo** = + CodeGraph ; **team** = 
 
 ## Bilan : `ai-env doctor`
 
-Modules présents et configurés sur cette machine, programme installé dans `~/.local/bin` mais absent du PATH, conflits, instructions et protection de chaque assistant, commande `ai-env` accessible, vérification avant commit installée sur cette machine, hooks par événement (alerte si deux hooks PreToolUse visent Bash), lignes chargées à chaque session par Claude Code (imports compris, alerte au-delà de 200), mémoire (fichiers illisibles, identifiants en double, propositions en attente depuis plus de 14 jours, secrets, fichiers cités disparus ou modifiés depuis, index pas à jour), secrets dans `.mcp.json` et `.claude/settings.json`, fichiers locaux non ignorés par git.
+Modules présents et configurés sur cette machine, programme installé dans `~/.local/bin` mais absent du PATH, conflits, instructions et protection de chaque assistant, commande `ai-env` accessible, vérification avant commit installée sur cette machine, hooks par événement, y compris ceux de `~/.copilot/hooks` (alerte si deux hooks PreToolUse visent Bash), lignes chargées à chaque session par Claude Code (imports compris, alerte au-delà de 200), mémoire (fichiers illisibles, identifiants en double, propositions en attente depuis plus de 14 jours, secrets, fichiers cités disparus ou modifiés depuis, index pas à jour), secrets dans `.mcp.json` et `.claude/settings.json`, fichiers locaux non ignorés par git.
 
 ## Reprise d'un projet préparé par flow-setup
 
@@ -172,7 +172,7 @@ Modules présents et configurés sur cette machine, programme installé dans `~/
 
 - Réglages et serveurs MCP écrits pour Claude Code seulement ; les autres assistants reçoivent les instructions, la mémoire et la configuration des modules qui le prévoient (rtk).
 - Pas encore de serveur MCP pour la mémoire : les assistants passent par la commande `ai-env`.
-- Testé sous Linux et sous Windows (lanceur `ai-env.cmd`, ajout au PATH à faire soi-même). macOS probable.
+- Testé sous Linux et sous Windows (lanceur `ai-env.cmd` : le `python` du PATH s'il est en 3.8 ou plus, sinon `py -3` ; ajout au PATH à faire soi-même). macOS probable.
 - Copilot CLI lit aussi les hooks de `.claude/settings.json` et les exécute sous PowerShell sous Windows : les commandes d'ai-env finissent donc par `; exit 0`, valable dans les deux shells, et `.github/hooks/ai-env.json` a une variante `powershell`. Un hook `preToolUse` qui échoue refuserait l'outil.
 - Les hooks apportés par les plugins ne sont pas comptés par `doctor`.
 - Claude Code n'applique les permissions de `.claude/settings.json` qu'après avoir accepté une fois la confiance du dossier (session interactive) : avant, les commandes autorisées par ai-env sont redemandées.

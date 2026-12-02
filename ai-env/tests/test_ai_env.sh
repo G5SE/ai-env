@@ -232,6 +232,13 @@ printf '{"sessionId":"s8"}' | COPILOT_CLI=1 python3 "$AE" --dir "$P9" hook stop 
 mkdir -p "$P9/.ai/docs"; echo "état" > "$P9/.ai/docs/STATE.md"; rm "$P9/.ai/memory/experiences/x.md"
 printf '{"sessionId":"s9"}' | COPILOT_CLI=1 python3 "$AE" --dir "$P9" hook stop --format copilot > "$T/stop9.txt"
 verifie "rappel de fin : .ai/docs compte comme du travail, pas .ai/memory" '[ ! -s "$T/stop8.txt" ] && grep -q "fichier(s) modifié(s)" "$T/stop9.txt"'
+COPILOT_CLI=1 python3 "$AE" --dir "$P9" --catalog "$CATA" --dry-run module install t-agents < /dev/null > "$T/essai9.txt" 2>&1; code=$?
+verifie "--dry-run sans terminal : réponses par défaut, rien d'appliqué" '[ $code -eq 0 ] && grep -q "Essai terminé" "$T/essai9.txt"'
+mkdir -p "$HOME/.copilot/hooks"
+echo '{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"rtk hook copilot"}]}}' > "$HOME/.copilot/hooks/rtk-rewrite.json"
+python3 "$AE" --dir "$P9" --catalog "$CATA" doctor > "$T/doc9.txt" 2>&1
+verifie "doctor sans Claude Code : hooks utilisateur de Copilot listés, pas d'alerte .claude" 'grep -q "copilot utilisateur rtk-rewrite" "$T/doc9.txt" && ! grep -q "settings.local.json" "$T/doc9.txt"'
+rm -rf "$HOME/.copilot"
 
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
