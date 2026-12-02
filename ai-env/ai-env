@@ -12,6 +12,7 @@ Relançable sans risque : chaque étape vérifie ce qui existe déjà.
   ai-env context generate              régénère AGENTS.md (bloc), fichiers des assistants et index
   ai-env memory search "<mots>"        cherche dans la mémoire (refus compris)
   ai-env memory propose                propose une connaissance
+  ai-env memory import <fichier>       une proposition par section d'un document existant
   ai-env memory review                 relecture humaine des propositions
   ai-env memory archive <id>           archive une connaissance
   ai-env sync                          commit de la mémoire, récupération, envoi après confirmation
@@ -110,6 +111,10 @@ AGENTS = {
     "copilot": {"nom": "GitHub Copilot", "fichier": ".github/copilot-instructions.md", "mode": "bloc"},
     "gemini": {"nom": "Gemini CLI", "fichier": "GEMINI.md", "mode": "bloc"},
 }
+# Programmes cherchés pour proposer par défaut les assistants installés sur la machine
+PROGRAMMES_AGENTS = {"claude-code": ("claude",), "codex": ("codex",), "cursor": ("cursor", "cursor-agent"),
+                     "copilot": ("copilot",), "gemini": ("gemini",)}
+PERMISSIONS_AI_ENV = ["Bash(ai-env memory search*)", "Bash(ai-env memory propose*)", "Bash(ai-env status*)"]
 
 SECRETS = [
     ("affectation de secret", r"(?i)\b(api[_-]?key|token|secret|password|passwd|mot de passe|pwd)\b\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
@@ -976,14 +981,76 @@ def fichier_config(ctx, profil, agents):
         ctx.ecrire(CONFIG, texte, f"créer {CONFIG}")
 
 
+def modele_consignes(aid):
+    texte = f"# Consignes propres à {AGENTS[aid]['nom']}\n<!-- Facultatif : ce qui ne concerne que cet assistant. -->\n"
+    return texte + ("\n" + modele("compact.md") if aid == "claude-code" else "")
+
+
 def consignes_agent(ctx, aid):
     rel = f"{AGENTS_DIR}/{aid}.md"
     if not ctx.chemin(rel).exists():
-        texte = f"# Consignes propres à {AGENTS[aid]['nom']}\n<!-- Facultatif : ce qui ne concerne que cet assistant. -->\n"
-        if aid == "claude-code":
-            texte += "\n" + modele("compact.md")
-        ctx.ecrire(rel, texte, f"créer {rel}")
+        ctx.ecrire(rel, modele_consignes(aid), f"créer {rel}")
     return rel
+
+
+def supprimer_fichier(ctx, rel):
+    """Supprime un fichier posé par ai-env, puis ses dossiers devenus vides."""
+    ctx.action(f"supprimer {rel}")
+    if ctx.essai:
+        return
+    ctx.supprimer(rel)
+    d = ctx.chemin(rel).parent
+    while d != ctx.dossier and d.is_dir() and not any(d.iterdir()):
+        d.rmdir()
+        d = d.parent
+
+
+def retirer_assistant(ctx, aid, cfg):
+    """Retire ce qu'ai-env a posé pour un assistant désélectionné ; le texte de l'utilisateur est gardé."""
+    a = AGENTS[aid]
+    ctx.dire(f"\nRetrait de {a['nom']} (plus dans la liste des assistants)")
+    f = a["fichier"]
+    if f and ctx.chemin(f).exists():
+        reste = "" if a["mode"] == "mdc" else retirer_bloc(retirer_bloc(ctx.lire(f), DEBUT, FIN), ANCIEN_DEBUT, ANCIEN_FIN)
+        if reste.strip():
+            ctx.ecrire(f, reste, f"retirer le bloc ai-env de {f}")
+        else:
+            supprimer_fichier(ctx, f)
+    rel = FICHIERS_HOOKS.get(aid)
+    if rel and ctx.chemin(rel).exists():
+        donnees = {} if aid == "copilot" else ctx.lire_json(rel)   # fichier Copilot entièrement à nous
+        if aid == "claude-code":
+            retirer_hook(donnees, "Stop", (HOOK_STOP,) + ANCIENS_HOOK_STOP)
+            retirer_hook(donnees, "PreToolUse", (HOOK_PRETOOL,) + ANCIENS_HOOK_PRETOOL)
+            retirer_reglages(donnees, {"permissions": {"allow": PERMISSIONS_AI_ENV}}, {})
+            for oid in cfg.get("modules", []):
+                o = ctx.catalogue.get(oid) or {}
+                retirer_reglages(donnees, o.get("reglages") or {}, {})
+                if o.get("mcp") and o["mcp"].get("portee", "projet") == "projet":
+                    retirer_reglages(donnees, {"enabledMcpjsonServers": [o["mcp"]["nom"]]}, {})
+                if o.get("plugin"):
+                    (donnees.get("enabledPlugins") or {}).pop(f"{o['plugin']['nom']}@{o['plugin']['marketplace']}", None)
+                    (donnees.get("extraKnownMarketplaces") or {}).pop(o["plugin"]["marketplace"], None)
+            for cle in ("enabledPlugins", "extraKnownMarketplaces"):
+                if cle in donnees and not donnees[cle]:
+                    del donnees[cle]
+        elif donnees:
+            retirer_nos_hooks(donnees.setdefault("hooks", {}), aid in ("gemini", "codex"))
+            if not donnees["hooks"]:
+                del donnees["hooks"]
+        if set(donnees) <= {"version"}:
+            supprimer_fichier(ctx, rel)
+        else:
+            ctx.ecrire_json(rel, donnees, f"retirer les réglages d'ai-env de {rel}")
+    rel = f"{AGENTS_DIR}/{aid}.md"
+    if ctx.chemin(rel).exists() and ctx.lire(rel) == modele_consignes(aid):
+        supprimer_fichier(ctx, rel)
+    local = lire_etat_local(ctx)
+    for oid in local["configure"]:
+        v = (ctx.catalogue.get(oid) or {}).get("retirer")
+        for cmd in remplacer(v.get(aid, []) if isinstance(v, dict) else [], {"ai_env": str(ICI)}):
+            ctx.dire(f"  i configuration de {oid} sur cette machine laissée (elle vaut pour tous les projets) ; "
+                     f"pour l'annuler : {cmd}")
 
 
 ANCIENS_CHAMPS = re.compile(r"^(titre|categorie|statut|verifie|fichiers|remplace|raison_refus):", re.M)
@@ -1042,8 +1109,7 @@ def generer_contexte(ctx, cfg):
             ctx.ecrire(a["fichier"], nouveau, f"mettre à jour {a['fichier']}")
     if "claude-code" in cfg.get("agents", []):
         reglages = ctx.lire_json(".claude/settings.json")
-        fusionner(reglages, {"permissions": {"allow": [
-            "Bash(ai-env memory search*)", "Bash(ai-env memory propose*)", "Bash(ai-env status*)"]}})
+        fusionner(reglages, {"permissions": {"allow": list(PERMISSIONS_AI_ENV)}})
         ctx.ecrire_json(".claude/settings.json", reglages, "autoriser ai-env memory search/propose et status pour Claude Code")
         mode = mode_rappel(cfg)
         if mode == "non":
@@ -1264,16 +1330,37 @@ def installer_mcp(ctx, outil, valeurs, claude=True):
 
 
 # --- commandes : init, module -------------------------------------------------------------------
+def agents_installes():
+    return [aid for aid, progs in PROGRAMMES_AGENTS.items() if any(localiser(p)[0] for p in progs)]
+
+
+def lire_choix_agents(rep):
+    """« 2,4 », « copilot,gemini » ou « tous » (« all ») → liste d'assistants."""
+    ordre, choisis = list(AGENTS), []
+    for mot in re.split(r"[,\s]+", rep.strip().lower()):
+        if mot in ("tous", "all", "*", str(len(ordre) + 1)):
+            return ordre
+        if mot.isdigit() and 1 <= int(mot) <= len(ordre):
+            choisis.append(ordre[int(mot) - 1])
+        elif mot:
+            choisis.append(mot)
+    return choisis
+
+
 def demander_agents(ctx, args, cfg):
     if args.agents:
-        agents = [a.strip() for a in args.agents.split(",") if a.strip()]
-    elif cfg.get("agents"):
-        agents = cfg["agents"]
+        agents = lire_choix_agents(args.agents)
     elif ctx.oui:
-        agents = ["claude-code"]
+        agents = cfg.get("agents") or ["claude-code"]
     else:
-        rep = input(f"Assistants utilisés (séparés par des virgules) : {', '.join(AGENTS)} [claude-code] : ")
-        agents = [a.strip() for a in rep.split(",") if a.strip()] or ["claude-code"]
+        installes = agents_installes()
+        defaut = cfg.get("agents") or installes or ["claude-code"]
+        print("\nAssistants à préparer (fichiers de configuration créés pour eux seulement) :")
+        for i, (aid, a) in enumerate(AGENTS.items(), 1):
+            print(f"  {i}. {a['nom']:16}{' (installé)' if aid in installes else ''}")
+        print(f"  {len(AGENTS) + 1}. tous")
+        rep = input(f"Numéros ou noms, séparés par des virgules [{', '.join(defaut)}] : ")
+        agents = lire_choix_agents(rep) or list(defaut)
     inconnus = [a for a in agents if a not in AGENTS]
     if inconnus:
         raise Erreur(f"Assistant inconnu : {', '.join(inconnus)} (choix : {', '.join(AGENTS)})")
@@ -1321,10 +1408,13 @@ def cmd_init(ctx, args):
     if profil not in PROFILS:
         raise Erreur(f"Profil inconnu : {profil} (choix : {', '.join(PROFILS)})")
     agents = demander_agents(ctx, args, cfg)
+    retires = [a for a in cfg.get("agents", []) if a in AGENTS and a not in agents]
 
     ctx.dire("\nArborescence et instructions")
     creer_arborescence(ctx)
     fichier_config(ctx, profil, agents)
+    for aid in retires:
+        retirer_assistant(ctx, aid, cfg)
     cfg = ctx.config()
     cfg["agents"], cfg["profil"] = agents, profil
     creer_makefile(ctx)
@@ -1538,6 +1628,63 @@ def cmd_memory_propose(ctx, args):
     rel = f"{PROP}/{nom_fichier(c)}"
     ctx.ecrire(rel, texte_connaissance(c), f"proposer {c['id']} : {rel}")
     print(f"En attente de relecture humaine : ai-env memory review")
+    return 0
+
+
+def sections_markdown(texte, niveau):
+    """Découpe un document Markdown aux titres du niveau donné (2 = « ## ») : [(titre, corps)]."""
+    marque = "#" * niveau + " "
+    sections, titre, corps, bloc_code = [], None, [], False
+    for ligne in texte.splitlines():
+        if ligne.lstrip().startswith("```"):
+            bloc_code = not bloc_code
+        if not bloc_code and ligne.startswith(marque):
+            if titre:
+                sections.append((titre, "\n".join(corps).strip()))
+            titre, corps = ligne[len(marque):].strip(), []
+        elif titre is not None:
+            corps.append(ligne)
+    if titre:
+        sections.append((titre, "\n".join(corps).strip()))
+    return sections
+
+
+def cmd_memory_import(ctx, args):
+    """Un document existant (décisions, journal de lot…) → une proposition par section, toutes relues par un humain."""
+    p = Path(args.fichier)
+    if not p.is_absolute():
+        p = ctx.chemin(p) if ctx.chemin(p).is_file() else Path.cwd() / p
+    if not p.is_file():
+        raise Erreur(f"Fichier introuvable : {args.fichier}")
+    rel = ctx.rel(p.resolve())
+    tags = lire_tags(args.tags)
+    deja = {c.get("source") for c in connaissances(ctx)}
+    ids, faits, ecartes = [], 0, []
+    for titre, corps in sections_markdown(p.read_text(encoding="utf-8"), args.niveau):
+        source = f"{rel}#{slug(titre)}"
+        if not corps:
+            continue
+        if source in deja:
+            ecartes.append((titre, "déjà importée"))
+            continue
+        m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", titre)
+        c = {"categorie": args.categorie, "titre": titre, "source": source, "corps": corps, "statut": "actif",
+             "date": m.group(1) if m else aujourdhui(), "agent": nom_agent(args, ctx, ctx.tty and not assistant_detecte()),
+             "fichiers": [rel], "remplace": None, "tags": tags}
+        pb = controles(ctx, c)
+        if pb:
+            ecartes.append((titre, " ; ".join(pb)))
+            continue
+        c["id"] = prochain_id(ctx, args.categorie, ids)
+        ids.append(c["id"])
+        ctx.ecrire(f"{PROP}/{nom_fichier(c)}", texte_connaissance(c), f"proposer {c['id']} : {titre}")
+        faits += 1
+    for titre, raison in ecartes:
+        print(f"  - écartée « {titre} » : {raison}")
+    if not faits and not ecartes:
+        print(f"Aucune section de niveau {args.niveau} avec du texte dans {rel}.")
+        return 0
+    print(f"{faits} proposition(s) depuis {rel}, en attente de relecture humaine : ai-env memory review")
     return 0
 
 
@@ -2609,7 +2756,7 @@ def main(argv=None):
 
     i = s.add_parser("init", parents=[commun], help="questions puis installation")
     i.add_argument("--profile", dest="profil", choices=PROFILS)
-    i.add_argument("--agents", help=f"assistants séparés par des virgules ({', '.join(AGENTS)})")
+    i.add_argument("--agents", help=f"assistants séparés par des virgules ({', '.join(AGENTS)}) ou « tous »")
     s.add_parser("doctor", parents=[commun], help="bilan complet")
     s.add_parser("status", parents=[commun], help="résumé court")
     s.add_parser("update", parents=[commun], help="mettre à jour ai-env puis régénérer")
@@ -2643,6 +2790,13 @@ def main(argv=None):
     pr.add_argument("--replaces", metavar="ID", dest="remplace", help="id de la connaissance que celle-ci rend périmée")
     pr.add_argument("--tags", metavar="TAGS", help="étiquettes séparées par des virgules (ex. devis,ticket)")
     pr.add_argument("--agent", metavar="AGENT", help="nom de l'assistant (sinon deviné)")
+    im = me.add_parser("import", parents=[commun], help="proposer chaque section d'un document Markdown existant")
+    im.add_argument("fichier", metavar="file")
+    im.add_argument("--category", dest="categorie", choices=list(CATEGORIES), default="decisions")
+    im.add_argument("--tags", metavar="TAGS", help="étiquettes posées sur chaque proposition (ex. lot-11)")
+    im.add_argument("--level", dest="niveau", type=int, choices=range(1, 7), default=2, metavar="N",
+                    help="niveau des titres qui délimitent les sections (2 = « ## », par défaut)")
+    im.add_argument("--agent", metavar="AGENT", help="auteur (sinon deviné)")
     rv = me.add_parser("review", parents=[commun], help="relire les propositions")
     rv.add_argument("--accept", dest="accepter", action="append", metavar="ID")
     rv.add_argument("--reject", dest="refuser", action="append", metavar="ID")
@@ -2671,6 +2825,7 @@ def main(argv=None):
         ("context", "generate"): cmd_context_generate, ("hook", "stop"): cmd_hook_stop,
         ("hook", "pretool"): cmd_hook_pretool, ("hook", "pre-commit"): cmd_hook_precommit,
         ("memory", "search"): cmd_memory_search, ("memory", "propose"): cmd_memory_propose,
+        ("memory", "import"): cmd_memory_import,
         ("memory", "review"): cmd_memory_review, ("memory", "archive"): cmd_memory_archive,
     }
     code = table[(commande, action)](ctx, args)

@@ -389,4 +389,20 @@ echo "Copilot CLI"
 COPILOT_CLI=1 ae memory propose --category experiences --title "Copilot CLI propose aussi" --source "essai" --text "Agent deviné." > /dev/null
 verifie "agent deviné dans Copilot CLI" 'grep -qx "agent: copilot" "$P"/.ai/memory/experiences/*copilot-cli-propose-aussi.md'
 
+echo
+echo "import : une proposition par section, relue par un humain"
+mkdir -p "$P/docs/lots"
+{ printf '# Lot 11\nIntro ignorée.\n\n## 2026-10-20 — Redirecteurs secondaires\nLes redirecteurs secondaires sont gérés par zone.\n\n## Vide\n\n'
+  printf '## Exemple\n```\n## pas un titre\n```\n\n## Trop long\n'; seq 1 45; } > "$P/docs/lots/LOT11.md"
+ae memory import docs/lots/LOT11.md --category operations --tags lot-11 > "$T/i1.txt"; code=$?
+FI="$(grep -l "source: docs/lots/LOT11.md#2026-10-20-redirecteurs-secondaires" "$P"/.ai/inbox/proposed/*.md)"
+verifie "section datée : proposition en attente, date du titre, étiquette, fichier cité" '[ $code -eq 0 ] && [ -n "$FI" ] && grep -qx "date: 2026-10-20" "$FI" && grep -q "lot-11" "$FI" && grep -qx "files: \[docs/lots/LOT11.md\]" "$FI"'
+verifie "section vide ignorée, titre dans un bloc de code non coupé" '! grep -lq "Vide" "$P"/.ai/inbox/proposed/*.md && grep -l "LOT11.md#exemple" "$P"/.ai/inbox/proposed/*.md | xargs grep -q "pas un titre"'
+verifie "section trop longue : écartée avec la raison" 'grep -q "écartée « Trop long » : texte trop long" "$T/i1.txt" && grep -q "2 proposition(s)" "$T/i1.txt"'
+verifie "rien de publié sans relecture, même en catégorie auto" '! grep -q "Redirecteurs secondaires" "$INDEX"'
+ae memory import docs/lots/LOT11.md --tags lot-11 > "$T/i2.txt"
+verifie "import relancé : sections déjà importées écartées" 'grep -q "0 proposition(s)" "$T/i2.txt" && grep -q "déjà importée" "$T/i2.txt"'
+ae memory import docs/absent.md > "$T/i3.txt" 2>&1; code=$?
+verifie "fichier absent : erreur claire" '[ $code -ne 0 ] && grep -q "introuvable" "$T/i3.txt"'
+
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

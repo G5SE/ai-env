@@ -4,7 +4,7 @@ Prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Cop
 
 Script Python 3 sans dépendance, lancé dans le terminal : **il ne consomme aucun token**. Relançable sans risque. Spécification : [`docs/ai-env.md`](../docs/ai-env.md).
 
-État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 196 vérifications) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
+État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 235 vérifications) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
 
 ```bash
 git clone https://github.com/G5SE/ai-env.git   # une seule fois
@@ -27,13 +27,16 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis instal
 | `ai-env context generate` | régénère le bloc d'`AGENTS.md`, les fichiers de chaque assistant et l'index |
 | `ai-env memory search "<mots>"` / `--tag <étiquette>` | cherche dans la mémoire, les propositions et les refus, par mots ou par étiquette |
 | `ai-env memory propose` | propose une connaissance (options, ou questions dans un terminal) |
+| `ai-env memory import <fichier>` | reprend un document existant (décisions, journal de lot…) : une proposition par section `##`, toujours relue par un humain ; `--category` (decisions par défaut), `--tags`, `--level N`. Date prise dans le titre si présente ; sections vides, trop longues (> 40 lignes) ou déjà importées écartées |
 | `ai-env memory review` | relecture humaine : accepter, tout accepter pour une catégorie, refuser (avec raison), passer ; `--category` pour une seule catégorie. Refusée quand elle est lancée par un assistant (variables `CLAUDECODE`, `COPILOT_CLI`, `GEMINI_CLI`), même avec `--accept` |
 | `ai-env memory review --stale` | connaissances dont un fichier cité a changé : confirmer, mettre à jour, archiver |
 | `ai-env memory archive <id>` | archive une connaissance |
 | `ai-env sync` | commit de la mémoire, `git pull --rebase`, envoi seulement sur accord (`--push`) |
 | `ai-env hook stop` / `pretool` / `pre-commit` | appelés par les hooks des assistants et de Git : rappel de fin de session, protection et vérification de la mémoire |
 
-Options communes : `--dir`, `--yes` (réponses par défaut), `--dry-run` (ne change rien ; sans terminal, réponses par défaut), `--catalog`. Pour `init` : `--profile minimal|solo|team`, `--agents claude-code,codex,…`. Pour `memory propose` : `--category`, `--title`, `--source`, `--text`, `--files`, `--tags`, `--replaces`, `--agent`.
+Options communes : `--dir`, `--yes` (réponses par défaut), `--dry-run` (ne change rien ; sans terminal, réponses par défaut), `--catalog`. Pour `init` : `--profile minimal|solo|team`, `--agents claude-code,codex,…` (ou `tous`). Pour `memory propose` : `--category`, `--title`, `--source`, `--text`, `--files`, `--tags`, `--replaces`, `--agent`.
+
+**Choix des assistants** : sans `--agents`, `init` affiche un menu numéroté (1 à 5, puis « tous ») ; on répond par numéros ou par noms (`4` ou `copilot,gemini`). Par défaut : les assistants déjà choisis, sinon ceux installés sur la machine (marqués « installé »), sinon Claude Code. Seuls les fichiers des assistants choisis sont créés. Un assistant retiré de la liste à un nouvel `init` perd ce qu'ai-env avait posé pour lui (bloc d'instructions, règle Cursor, hooks, réglages ai-env de `.claude/settings.json`, consignes restées vides) ; le texte et les réglages de l'utilisateur sont gardés, et la configuration des modules sur la machine (`rtk init -g`…) n'est pas défaite (la commande pour le faire est affichée).
 
 Les noms techniques (options, clés de `config.yaml`, champs des connaissances et du catalogue) sont en anglais ; les messages et la documentation sont en français. Un projet préparé avec les anciens noms français est converti par `ai-env context generate`.
 

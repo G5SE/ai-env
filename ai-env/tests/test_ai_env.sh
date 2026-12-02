@@ -240,5 +240,22 @@ python3 "$AE" --dir "$P9" --catalog "$CATA" doctor > "$T/doc9.txt" 2>&1
 verifie "doctor sans Claude Code : hooks utilisateur de Copilot listés, pas d'alerte .claude" 'grep -q "copilot utilisateur rtk-rewrite" "$T/doc9.txt" && ! grep -q "settings.local.json" "$T/doc9.txt"'
 rm -rf "$HOME/.copilot"
 
+echo "Choix des assistants : « tous », puis retrait de ceux qu'on ne garde pas"
+P10="$T/projet10"; mkdir -p "$P10/.claude"
+printf '# Notes\nMa règle.\n' > "$P10/GEMINI.md"
+echo '{"model":"sonnet"}' > "$P10/.claude/settings.json"
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents tous > "$T/tous.txt" 2>&1; code=$?
+verifie "--agents tous : les cinq assistants préparés" '[ $code -eq 0 ] && grep -q "copilot" "$P10/.ai/config.yaml" && grep -q "cursor" "$P10/.ai/config.yaml" && [ -f "$P10/CLAUDE.md" ] && [ -f "$P10/.cursor/rules/ai-env.mdc" ] && [ -f "$P10/.github/hooks/ai-env.json" ]'
+echo "Ma consigne Cursor" >> "$P10/.ai/agents/cursor.md"
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents 4 > "$T/retrait.txt" 2>&1; code=$?
+verifie "choix par numéro : Copilot seul gardé" '[ $code -eq 0 ] && grep -q "^agents: \[copilot\]" "$P10/.ai/config.yaml"'
+verifie "Claude retiré : CLAUDE.md supprimé, réglages de l'utilisateur gardés" '[ ! -e "$P10/CLAUDE.md" ] && json "$P10/.claude/settings.json" "assert d == {\"model\": \"sonnet\"}, d"'
+verifie "Cursor retiré : règle et hooks supprimés, consignes écrites gardées" '[ ! -e "$P10/.cursor/rules/ai-env.mdc" ] && [ ! -e "$P10/.cursor/hooks.json" ] && [ -f "$P10/.ai/agents/cursor.md" ] && [ ! -e "$P10/.ai/agents/codex.md" ]'
+verifie "Gemini retiré : texte de l'utilisateur gardé sans le bloc ai-env" 'grep -q "Ma règle" "$P10/GEMINI.md" && ! grep -q "ai-env" "$P10/GEMINI.md" && [ ! -e "$P10/.gemini" ]'
+verifie "Copilot toujours en place" '[ -f "$P10/.github/hooks/ai-env.json" ] && grep -q "AGENTS.md" "$P10/.github/copilot-instructions.md"'
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents claude-code > /dev/null 2>&1
+verifie "Copilot retiré : hooks et instructions supprimés" '[ ! -e "$P10/.github" ] && [ ! -e "$P10/.ai/agents/copilot.md" ] && grep -q "@AGENTS.md" "$P10/CLAUDE.md"'
+python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents inconnu > "$T/inconnu.txt" 2>&1; code=$?
+verifie "assistant inconnu : refus" '[ $code -ne 0 ] && grep -q "inconnu" "$T/inconnu.txt"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
