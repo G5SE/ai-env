@@ -2275,11 +2275,17 @@ def cmd_hook_stop(ctx, args):
 PROTEGES = (MEM, ".ai/inbox")
 ECRITURE_BASH = re.compile(r"(?<![<>&\d])>{1,2}(?!&)|\btee\b|\bsed\b[^|;&]*\s-i|\b(mv|cp|rm|touch|truncate|install|ln|dd)\b"
                            r"|\bpython3?\b|\bperl\b|\bnode\b|\bruby\b")
+REDIRECTION = re.compile(r"(?<![<>&\d])>{1,2}(?!&)")
 # PowerShell et cmd (Copilot CLI sous Windows) : cmdlets d'écriture, leurs alias, appels .NET
 ECRITURE_PS = re.compile(r"(?<![\w.\\/:-])(set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item"
                          r"|clear-content|set-item|export-\w+|sc|ac|ni|ri|del|erase|rd|rmdir|mi|move|cpi|copy|ren|rni"
-                         r"|clc|md|mkdir|py)(?![\w.\\/:-])|\[(system\.)?io\.(file|directory)\]::", re.I)
+                         r"|clc|md|mkdir|py)(\.exe)?(?![\w.\\/:-])|\[(system\.)?io\.(file|directory)\]::", re.I)
 LECTEURS = {"grep", "rg", "findstr", "select-string", "sls", "cat", "get-content", "gc", "type"}
+GIT_LECTURE = re.compile(r"git\s+(diff|log|show|blame|status)(\s|$)")
+# étape d'un tube qui modifie les fichiers reçus : « gci .ai\memory | ri », « … | % { del $_ } », « … | xargs rm »
+MODIFIE = re.compile(r"(?<![\w.\\/:-])(rm|mv|touch|truncate|remove-item|move-item|rename-item|clear-content|ri|del|erase|rd|rmdir"
+                     r"|mi|move|ren|rni|clc|sed\b[^|;&]*\s-i\w*)(\.exe)?(?![\w.\\/:-])", re.I)
+BOUCLES = {"%", "foreach", "foreach-object", "xargs"}
 CHEMIN_PROTEGE = re.compile(r"\.ai[\\/]+(memory|inbox)", re.I)
 
 
@@ -2299,20 +2305,65 @@ def touche_memoire(ctx, chemin):
     return any(p == (ctx.dossier / d).resolve() or (ctx.dossier / d).resolve() in p.parents for d in PROTEGES)
 
 
+SEPARATEURS = r"&&|\|\||;|\||\n"
+
+
+def decouper(commande):
+    """Tubes d'une commande (listes d'étapes), et vrai si les guillemets sont sûrs : les séparateurs qu'ils contiennent
+    sont alors du texte. Plusieurs lignes, échappements ou guillemets non fermés : découpage sans en tenir compte."""
+    jetons = re.findall(r"""'[^']*'|"[^"]*"|&&|\|\||[;|]|[^'";|&]+|&|['"]""", commande)
+    sur = not re.search(r"""[\n`‘’“”„]|\\["']""", commande) and not any(j in ("'", '"') for j in jetons)
+    if not sur:
+        jetons = re.split(f"({SEPARATEURS})", commande)
+    tubes = [[""]]
+    for j in jetons:
+        if j == "|":
+            tubes[-1].append("")
+        elif re.fullmatch(SEPARATEURS, j):
+            tubes.append([""])
+        else:
+            tubes[-1][-1] += j
+    return [[m.strip() for m in tube] for tube in tubes], sur
+
+
+def sans_redirections(m):
+    return re.sub(r"\d?>&\d|[12]?>\s*/dev/null|[1-6*]?>\s*\$null", "", m, flags=re.I)
+
+
+def lance_ai_env(m):
+    return premier_mot(m) in ("ai-env", "ai-env.cmd") or bool(re.match(
+        r"""(?:&\s*)?\S*?(python3?|py)(\.exe)?["']?\s+["']?\S*ai-env["']?(\s|$)""", m, re.I))
+
+
+def lit_seulement(m, sur):
+    """Vrai pour « grep copy .ai/memory/… », « git diff del -- .ai/memory » : les mots sont du texte cherché, pas des commandes."""
+    if premier_mot(m) not in LECTEURS and not GIT_LECTURE.match(m) or re.search(r"\s--pre[\s=]", m):
+        return False
+    nu = sans_redirections(m)
+    if sur:   # texte entre guillemets, sauf s'il contient une sous-commande $(…)
+        nu = re.sub(r"""'[^']*'|"[^"]*\"""", lambda r: r[0] if r[0][0] == '"' and "$(" in r[0] else '""', nu)
+    return not re.search(r"[({`&]", nu) and not REDIRECTION.search(nu)
+
+
 def bash_ecrit_memoire(commande):
     """Vrai si une commande shell semble écrire dans .ai/memory ou .ai/inbox sans passer par ai-env."""
-    for morceau in re.split(r"&&|\|\||;|\||\n", commande):
-        m = morceau.strip()
-        if premier_mot(m) in ("ai-env", "ai-env.cmd") or re.match(
-                r"""(?:&\s*)?\S*?(python3?|py)(\.exe)?["']?\s+["']?\S*ai-env["']?(\s|$)""", m, re.I):
-            continue
-        if not CHEMIN_PROTEGE.search(m):
-            continue
-        sans_redir = re.sub(r"\d?>&\d|[12]?>\s*/dev/null|[1-6*]?>\s*\$null", "", m, flags=re.I)
-        # « grep copy .ai/memory/… » : mot cherché, pas une écriture (sauf sous-commande : $(…), {…}, `…`, & …)
-        lecture = premier_mot(m) in LECTEURS and not re.search(r"[({`&]", sans_redir)
-        if ECRITURE_BASH.search(sans_redir) or (not lecture and ECRITURE_PS.search(sans_redir)):
-            return True
+    tubes, sur = decouper(commande)
+    for tube in tubes:
+        protege = False   # une étape précédente du tube cite la mémoire
+        for m in tube:
+            if lance_ai_env(m):
+                continue
+            if protege and (MODIFIE.match(m) or (premier_mot(m) in BOUCLES and MODIFIE.search(m))):
+                return True
+            if not CHEMIN_PROTEGE.search(m):
+                continue
+            protege = True
+            if lit_seulement(m, sur):
+                continue
+            for morceau in re.split(SEPARATEURS, m):
+                s = sans_redirections(morceau.strip())
+                if CHEMIN_PROTEGE.search(s) and not lance_ai_env(s) and (ECRITURE_BASH.search(s) or ECRITURE_PS.search(s)):
+                    return True
     return False
 
 
