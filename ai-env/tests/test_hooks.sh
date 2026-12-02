@@ -7,7 +7,10 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
 ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@exemple.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@exemple.invalid
-unset CLAUDECODE AI_ENV_AGENT
+# Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1; export USERPROFILE="$(cygpath -w "$HOME")" ;; *) WINDOWS= ;; esac
+chemin() { if [ -n "$WINDOWS" ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+unset CLAUDECODE COPILOT_CLI GEMINI_CLI AI_ENV_AGENT   # lancés depuis un assistant, les tests se comporteraient autrement
 ECHECS=0
 ok()  { echo "  ok   $1"; }
 ko()  { echo "  ÉCHEC $1"; ECHECS=$((ECHECS+1)); }
@@ -53,9 +56,9 @@ for c in 'Get-Content .ai\memory\index.md' 'Select-String -Path .ai\memory\*.md 
          'python "C:\outils\ai-env\ai-env" memory archive dec-001 ; type .ai\memory\index.md'; do
   verifie "Copilot sous Windows : autorisé : $c" '[ -z "$(ps_copilot "$c")" ]'
 done
-verifie "Gemini : write_file refusé (decision deny + reason)" 'pre gemini "{\"tool_name\":\"write_file\",\"tool_input\":{\"file_path\":\"$P/.ai/memory/operations/a.md\",\"content\":\"x\"}}" | grep -q "\"decision\": \"deny\", \"reason\""'
+verifie "Gemini : write_file refusé (decision deny + reason)" 'pre gemini "{\"tool_name\":\"write_file\",\"tool_input\":{\"file_path\":\"$(chemin "$P")/.ai/memory/operations/a.md\",\"content\":\"x\"}}" | grep -q "\"decision\": \"deny\", \"reason\""'
 verifie "Gemini : run_shell_command qui écrit refusé, replace ailleurs autorisé" 'pre gemini "{\"tool_name\":\"run_shell_command\",\"tool_input\":{\"command\":\"sed -i s/a/b/ .ai/memory/decisions/d.md\"}}" | grep -q deny && [ -z "$(pre gemini "{\"tool_name\":\"replace\",\"tool_input\":{\"file_path\":\"$P/named.conf\"}}")" ]'
-verifie "Cursor : Write refusé (permission deny, message pour l'agent et pour l'utilisateur)" 'pre cursor "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$P/.ai/memory/a.md\"}}" | grep -q "\"permission\": \"deny\".*user_message.*agent_message"'
+verifie "Cursor : Write refusé (permission deny, message pour l'agent et pour l'utilisateur)" 'pre cursor "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$(chemin "$P")/.ai/memory/a.md\"}}" | grep -q "\"permission\": \"deny\".*user_message.*agent_message"'
 verifie "Cursor : outil autorisé → réponse « allow » explicite (Cursor bloque sur une réponse vide)" 'pre cursor "{\"tool_name\":\"Shell\",\"tool_input\":{\"command\":\"ls\"}}" | grep -qx "{\"permission\": \"allow\"}"'
 verifie "Cursor : entrée illisible → « allow »" 'pre cursor "pas du json" | grep -qx "{\"permission\": \"allow\"}"'
 verifie "Codex : apply_patch qui touche la mémoire refusé" 'pre codex "{\"tool_name\":\"apply_patch\",\"tool_input\":{\"command\":\"*** Begin Patch\n*** Update File: .ai/memory/decisions/a.md\n@@\n-x\n+y\n*** End Patch\"}}" | grep -q "\"permissionDecision\": \"deny\""'
@@ -74,8 +77,8 @@ echo '{}' | env PATH=/usr/bin:/bin sh -c "$cmd_claude" > /dev/null 2>&1; code=$?
 verifie "Claude Code (fichier aussi lu par Copilot CLI) : code 0 sans ai-env" '[ $code -eq 0 ]'
 if command -v pwsh > /dev/null; then
   cmd_ps="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["preToolUse"][0]["powershell"])' "$P/.github/hooks/ai-env.json")"
-  echo '{}' | env PATH=/usr/bin:/bin pwsh -NoProfile -Command "$cmd_ps" > "$T/ps.txt" 2>&1; code=$?
-  verifie "PowerShell : code 0 et silence sans ai-env" '[ $code -eq 0 ] && [ ! -s "$T/ps.txt" ]'
+  echo '{}' | env PATH=/usr/bin:/bin "$(command -v pwsh)" -NoProfile -Command "$cmd_ps" > "$T/ps.txt" 2>/dev/null; code=$?
+  verifie "PowerShell : code 0 et rien sur la sortie sans ai-env" '[ $code -eq 0 ] && [ ! -s "$T/ps.txt" ]'
 fi
 python3 - "$P/.claude/settings.json" <<'EOF'
 import json, sys

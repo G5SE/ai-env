@@ -15,17 +15,45 @@
   "install": {
     "linux": "curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh | sh",
     "mac": "brew install rtk",
-    "windows": null
+    "windows": "powershell -NoProfile -ExecutionPolicy Bypass -File \"{ai_env}\\scripts\\install-rtk.ps1\""
   },
-  "install_help": "Sous Windows : télécharger le binaire depuis les releases de rtk (hook natif depuis v0.37.0 ; WSL reste conseillé).",
-  "configure": [
-    "rtk init -g --auto-patch"
-  ],
-  "uninstall": [
-    "rtk init -g --uninstall"
-  ],
+  "install_help": "Édition Apache-2.0 sans moteur BUSL : RTK_EDITION=oss avant l'installation (Linux, Windows). Sous Windows, winget install rtk-ai.rtk convient aussi.",
+  "configure": {
+    "claude-code": [
+      "rtk init -g --auto-patch"
+    ],
+    "copilot": [
+      "rtk init -g --copilot"
+    ],
+    "gemini": [
+      "rtk init -g --gemini"
+    ],
+    "codex": [
+      "rtk init -g --codex"
+    ],
+    "cursor": [
+      "rtk init -g --agent cursor"
+    ]
+  },
+  "uninstall": {
+    "claude-code": [
+      "rtk init -g --uninstall"
+    ],
+    "copilot": [
+      "rtk init -g --uninstall --copilot"
+    ],
+    "gemini": [
+      "rtk init -g --uninstall --gemini"
+    ],
+    "codex": [
+      "rtk init -g --uninstall --codex"
+    ],
+    "cursor": [
+      "rtk init -g --uninstall --agent cursor"
+    ]
+  },
   "telemetry": {
     "info": "rtk peut envoyer des statistiques d'usage anonymes ; il le demande et la réponse par défaut est non."
   },
-  "global_scope": "rtk init -g ajoute un hook PreToolUse Bash dans ~/.claude/settings.json (tous les projets)."
+  "global_scope": "rtk init -g pose un hook dans la configuration utilisateur de chaque assistant (~/.claude, ~/.copilot/hooks…) : il vaut pour tous les projets de la machine."
 }

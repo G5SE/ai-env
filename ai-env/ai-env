@@ -78,6 +78,16 @@ LOCAL = ".ai/local"
 ETAT_LOCAL = ".ai/local/etat.json"
 ANCIEN_ETAT = ".workflow/environnement.json"
 RAPPELS = ".ai/local/rappels"   # un fichier par session déjà rappelée
+# ce qu'ai-env gère dans .ai/ ; le reste (.ai/docs…) est du travail du projet
+GERES = (MEM, ".ai/inbox", AGENTS_DIR, INTEG, LOCAL, CONFIG)
+
+
+def chemin_gere(chemin):
+    """Vrai si le chemin (relatif ou absolu, / ou \\) est un fichier géré par ai-env."""
+    c = chemin.replace("\\", "/")
+    return any(c == g or c.startswith(g + "/") or f"/{g}/" in c or c.endswith("/" + g) for g in GERES)
+
+
 # « ; exit 0 » : Copilot CLI lit aussi .claude/settings.json et refuse l'outil si un hook preToolUse échoue
 # (ai-env absent du PATH). La forme est valable sous sh comme sous PowerShell ; ai-env refuse par son JSON, pas son code.
 HOOK_STOP = "ai-env hook stop; exit 0"
@@ -401,12 +411,36 @@ def retirer_bloc(texte, debut, fin):
 
 
 # --- contexte d'exécution ----------------------------------------------------------------------
+# Variables posées par les assistants dans les commandes qu'ils lancent (Codex et Cursor : pas de variable documentée)
+VARIABLES_ASSISTANTS = (("CLAUDECODE", "claude-code"), ("COPILOT_CLI", "copilot"), ("GEMINI_CLI", "gemini"))
+
+
+def assistant_detecte():
+    """Nom de l'assistant qui lance la commande, ou None : son shell peut avoir un terminal (Copilot CLI)."""
+    return next((nom for var, nom in VARIABLES_ASSISTANTS if os.environ.get(var)), None)
+
+
+def entree_terminal():
+    """Vrai si l'entrée est une console. Sous Windows, isatty() est vrai aussi pour NUL."""
+    if not sys.stdin.isatty():
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(msvcrt.get_osfhandle(sys.stdin.fileno()), ctypes.byref(mode)))
+    except (ImportError, OSError, ValueError, AttributeError):
+        return True
+
+
 class Contexte:
     def __init__(self, args, questions=False):
         self.dossier = Path(args.dossier).resolve()
         self.oui = args.oui
         self.essai = args.essai
-        self.tty = sys.stdin.isatty()
+        self.tty = entree_terminal() and not assistant_detecte()
         if questions and not self.oui and not self.tty:
             raise Erreur("Pas de terminal pour poser les questions : relancer avec --yes (réponses par défaut) ou --dry-run.")
         self.echecs = []
@@ -439,7 +473,7 @@ class Contexte:
 
     def rel(self, p):
         try:
-            return str(Path(p).relative_to(self.dossier))
+            return Path(p).relative_to(self.dossier).as_posix()
         except ValueError:
             return str(p)
 
@@ -834,35 +868,85 @@ def modele(nom):
     return (ICI / "templates" / nom).read_text(encoding="utf-8")
 
 
-def commande_tests(d):
-    pj = d / "package.json"
-    if pj.exists():
+PYTHON_MAKE = "PYTHON ?= $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python3)\n\n"
+
+
+def test_npm(pj):
+    """Commande npm test du package.json, ou None ; « ng test » est lancé une fois, sans surveillance."""
+    try:
+        test = (json.loads(pj.read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
+    except (json.JSONDecodeError, OSError, AttributeError):
+        return None
+    if not test or "no test specified" in test:
+        return None
+    return "npm test -- --watch=false" if test.strip().startswith("ng test") else "npm test"
+
+
+def mentionne_pytest(d):
+    for f in ("pyproject.toml", "setup.cfg", "tox.ini", "requirements.txt", "requirements-dev.txt", "requirements_dev.txt"):
         try:
-            test = (json.loads(pj.read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
-            if test and "no test specified" not in test:
-                return "npm test"
-        except (json.JSONDecodeError, OSError):
+            if "pytest" in (d / f).read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
             pass
+    return (d / "pytest.ini").exists() or (d / "conftest.py").exists() or (d / "tests" / "conftest.py").exists()
+
+
+def style_unittest(d):
+    """Vrai si les tests sont écrits pour unittest et que rien n'annonce pytest."""
+    if mentionne_pytest(d):
+        return False
+    fichiers = [*d.glob("test_*.py"), *d.glob("tests/test_*.py"), *d.glob("tests/*/test_*.py"), *d.glob("*/test_*.py")][:50]
+    def lire(f):
+        try:
+            return f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+    return bool(fichiers) and all("unittest" in lire(f) for f in fichiers)
+
+
+def commandes_tests(d):
+    """Commandes de make test : celle du projet, puis celles des sous-projets npm (frontend/…) d'un projet d'une autre pile."""
+    racine = test_npm(d / "package.json") if (d / "package.json").exists() else None
+    if racine:
+        return [racine]
+    cmds = []
     if (d / "go.mod").exists():
-        return "go test ./..."
-    if (d / "Cargo.toml").exists():
-        return "cargo test"
-    py = any((d / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))
-    if py or any(d.glob("test_*.py")) or any(d.glob("tests/test_*.py")) or any(d.glob("*/test_*.py")):
-        return "python3 -m pytest -q"
-    return None
+        cmds.append("go test ./...")
+    elif (d / "Cargo.toml").exists():
+        cmds.append("cargo test")
+    else:
+        py = any((d / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))
+        if py or any(d.glob("test_*.py")) or any(d.glob("tests/test_*.py")) or any(d.glob("*/test_*.py")):
+            cmds.append("$(PYTHON) -m unittest" if style_unittest(d) else "$(PYTHON) -m pytest -q")
+    if cmds:
+        for pj in sorted(d.glob("*/package.json")):
+            sous = test_npm(pj)
+            if sous and pj.parent.name != "node_modules":
+                cmds.append(f"cd {pj.parent.name} && {sous}")
+    return cmds
 
 
 def creer_makefile(ctx):
     if ctx.chemin("Makefile").exists():
         return
-    cmd = commande_tests(ctx.dossier)
-    test = cmd or '@echo "make test : non configuré pour ce projet" && exit 1'
-    ctx.ecrire("Makefile", modele("Makefile").replace("{test}", test),
-               f"créer Makefile (make test : {cmd})" if cmd else "créer Makefile (cibles à remplir)")
-    outil = {"python3 -m pytest -q": "pytest", "npm test": "npm", "go test ./...": "go", "cargo test": "cargo"}.get(cmd)
-    absent = outil == "pytest" and subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0
-    if outil and (absent or (outil != "pytest" and not shutil.which(outil))):
+    cmds = commandes_tests(ctx.dossier)
+    test = "\n\t".join(cmds) or '@echo "make test : non configuré pour ce projet" && exit 1'
+    contenu = modele("Makefile").replace("{test}", test)
+    if "$(PYTHON)" in test:
+        contenu = PYTHON_MAKE + contenu
+    ctx.ecrire("Makefile", contenu, f"créer Makefile (make test : {' ; '.join(cmds)})" if cmds else "créer Makefile (cibles à remplir)")
+    manquants = []
+    for cmd in cmds:
+        outil = cmd.split("&& ")[-1].split()[0]
+        if outil == "$(PYTHON)":
+            if "pytest" in cmd and subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0:
+                manquants.append("pytest")
+        elif not shutil.which(outil):
+            manquants.append(outil)
+    if cmds and not shutil.which("make"):
+        manquants.append("make")
+    for outil in dict.fromkeys(manquants):
         ctx.dire(f"  ! {outil} n'est pas installé sur cette machine : make test échouera tant qu'il manque")
 
 
@@ -1044,8 +1128,9 @@ def conflit(outil, choisis):
     return None
 
 
-def installer_outil(ctx, outil, local, forcer=False):
+def installer_outil(ctx, outil, local, agents, forcer=False):
     oid = outil["id"]
+    claude = avec_claude(agents)
     deja = oid in local["configure"] and not forcer
     ctx.dire(f"\n{outil['nom']} — {outil['description']}")
     tel = outil.get("telemetrie") or {}
@@ -1069,7 +1154,7 @@ def installer_outil(ctx, outil, local, forcer=False):
         if present(outil["detecter"]):
             ctx.dire(f"  = déjà installé ({outil['detecter']})")
         else:
-            cmd = (outil.get("installer") or {}).get(plateforme())
+            cmd = remplacer((outil.get("installer") or {}).get(plateforme()), {"ai_env": str(ICI)})
             if not cmd:
                 ctx.dire(f"  ! installation automatique impossible ici. {outil.get('aide_installation', '')}".rstrip())
                 return False
@@ -1078,18 +1163,18 @@ def installer_outil(ctx, outil, local, forcer=False):
             if not ctx.executer(cmd, f"installer {outil['nom']} : {cmd}"):
                 return False
 
-    # 3. réglages Claude Code du projet
-    if outil.get("reglages"):
+    # 3. réglages Claude Code du projet (seulement si Claude Code est utilisé)
+    if outil.get("reglages") and claude:
         reglages = ctx.lire_json(".claude/settings.json")
         fusionner(reglages, outil["reglages"])
         ctx.ecrire_json(".claude/settings.json", reglages, f"réglages {oid} dans .claude/settings.json")
 
     # 4. serveur MCP
     if outil.get("mcp"):
-        installer_mcp(ctx, outil, valeurs)
+        installer_mcp(ctx, outil, valeurs, claude)
 
     # 5. plugin d'une marketplace
-    if outil.get("plugin"):
+    if outil.get("plugin") and claude:
         pl = outil["plugin"]
         reglages = ctx.lire_json(".claude/settings.json")
         fusionner(reglages, {
@@ -1100,7 +1185,10 @@ def installer_outil(ctx, outil, local, forcer=False):
 
     # 6. configuration sur cette machine (une seule fois, sauf avec module install), télémétrie
     configure = True
-    for cmd in ([] if deja else outil.get("configurer", [])):
+    sans = [] if deja else agents_sans_commande(outil, "configurer", agents)
+    if sans:
+        ctx.dire(f"  i rien à configurer pour {', '.join(sans)} : {outil['nom']} ne s'y branche pas automatiquement")
+    for cmd in ([] if deja else commandes_agents(outil, "configurer", agents)):
         configure = ctx.executer(remplacer(cmd, valeurs)) and configure
     if tel.get("desactiver") and not deja:
         if ctx.demander_oui(f"  Désactiver la télémétrie de {outil['nom']} ?", True):
@@ -1118,7 +1206,27 @@ def installer_outil(ctx, outil, local, forcer=False):
     return True
 
 
-def installer_mcp(ctx, outil, valeurs):
+def commandes_agents(outil, cle, agents):
+    """Commandes « configure »/« uninstall » : une liste pour tous, ou par assistant ({"*": [...], "copilot": [...]})."""
+    v = outil.get(cle) or []
+    if isinstance(v, dict):
+        v = v.get("*", []) + [c for a in (agents or ["claude-code"]) for c in v.get(a, [])]
+    return list(dict.fromkeys(remplacer(v, {"ai_env": str(ICI)})))
+
+
+def agents_sans_commande(outil, cle, agents):
+    v = outil.get(cle)
+    if not isinstance(v, dict) or v.get("*"):
+        return []
+    return [a for a in (agents or ["claude-code"]) if not v.get(a)]
+
+
+def avec_claude(agents):
+    """Les réglages .claude/ ne servent qu'à Claude Code (configuration sans liste d'assistants : Claude Code)."""
+    return "claude-code" in (agents or ["claude-code"])
+
+
+def installer_mcp(ctx, outil, valeurs, claude=True):
     m = outil["mcp"]
     config = remplacer(m["config"], valeurs)
     if m.get("portee", "projet") == "projet":
@@ -1128,9 +1236,13 @@ def installer_mcp(ctx, outil, valeurs):
         if mcp["mcpServers"].get(m["nom"]) != config:
             mcp["mcpServers"][m["nom"]] = config
             ctx.ecrire_json(".mcp.json", mcp, f"serveur MCP {m['nom']} dans .mcp.json")
-        reglages = ctx.lire_json(".claude/settings.json")
-        fusionner(reglages, {"enabledMcpjsonServers": [m["nom"]]})
-        ctx.ecrire_json(".claude/settings.json", reglages, f"approuver le serveur {m['nom']} pour ce projet")
+        if claude:
+            reglages = ctx.lire_json(".claude/settings.json")
+            fusionner(reglages, {"enabledMcpjsonServers": [m["nom"]]})
+            ctx.ecrire_json(".claude/settings.json", reglages, f"approuver le serveur {m['nom']} pour ce projet")
+    elif not claude:
+        ctx.dire(f"  ! serveur MCP {m['nom']} : enregistrement automatique prévu pour Claude Code seulement ; "
+                 "ajoutez-le dans la configuration MCP de votre assistant.")
     else:
         # portée locale : contient des secrets, stockée par Claude Code hors du dépôt (~/.claude.json)
         cmd = ["claude", "mcp", "add-json", m["nom"], json.dumps(config), "--scope", "local"]
@@ -1214,7 +1326,7 @@ def cmd_init(ctx, args):
     cfg = ctx.config()
     cfg["agents"], cfg["profil"] = agents, profil
     creer_makefile(ctx)
-    ajouter_gitignore(ctx, [".ai/local/", ".claude/settings.local.json"])
+    ajouter_gitignore(ctx, [".ai/local/"] + ([".claude/settings.local.json"] if avec_claude(agents) else []))
     importer_architecture(ctx)
     generer_contexte(ctx, cfg)
 
@@ -1230,7 +1342,7 @@ def cmd_init(ctx, args):
             continue
         if not ctx.demander_oui(outil["question"], par_defaut):
             continue
-        if installer_outil(ctx, outil, local):
+        if installer_outil(ctx, outil, local, agents):
             choisis.add(oid)
             if oid not in modules:
                 modules.append(oid)
@@ -1249,7 +1361,7 @@ def cmd_module_install(ctx, args):
     if autre:
         raise Erreur(f"{outil['nom']} est incompatible avec {autre}, déjà installé. Retirez {autre} de {CONFIG} d'abord.")
     local = lire_etat_local(ctx)
-    if installer_outil(ctx, outil, local, forcer=True):
+    if installer_outil(ctx, outil, local, ctx.config()["agents"], forcer=True):
         ecrire_etat_local(ctx, local)
         if outil["id"] not in modules:
             ctx.maj_config("modules", modules + [outil["id"]])
@@ -1315,7 +1427,7 @@ def cmd_module_remove(ctx, args):
         ctx.ecrire_json(".claude/settings.json", reglages, f"retirer les réglages de {oid} de .claude/settings.json")
     local = lire_etat_local(ctx)
     if oid in local["configure"]:
-        for cmd in outil.get("retirer", []):
+        for cmd in commandes_agents(outil, "retirer", cfg["agents"]):
             if ctx.demander_oui(f"  Annuler sa configuration sur cette machine (« {cmd} ») ?", True):
                 ctx.executer(cmd)
         if not ctx.essai:
@@ -1370,9 +1482,7 @@ def nom_agent(args, ctx, saisi=False):
         return os.environ["AI_ENV_AGENT"]
     if saisi:
         return "human"
-    if os.environ.get("CLAUDECODE"):
-        return "claude-code"
-    return "unknown"   # une personne qui donne toutes les options peut préciser --agent human
+    return assistant_detecte() or "unknown"   # une personne qui donne toutes les options peut préciser --agent human
 
 
 def lire_corps(ctx, args):
@@ -1548,6 +1658,10 @@ def revoir(ctx, args, cfg):
 
 def cmd_memory_review(ctx, args):
     cfg = ctx.config()
+    assistant = assistant_detecte()
+    if assistant:
+        raise Erreur(f"La relecture est humaine : lancée depuis {assistant}, elle est refusée. "
+                     "Lancer ai-env memory review dans votre propre terminal.")
     if args.a_revoir:
         return revoir(ctx, args, cfg)
     props = connaissances(ctx, ("propose",))
@@ -1670,7 +1784,7 @@ SEUIL_COMMITS = 5   # commits hors .ai/ depuis la dernière connaissance au-del�
 
 
 def commits_sans_memoire(ctx):
-    """Commits hors .ai/ depuis le dernier changement de la mémoire (ou depuis l'installation d'ai-env)."""
+    """Commits hors fichiers gérés par ai-env depuis le dernier changement de la mémoire (ou depuis l'installation d'ai-env)."""
     if not ctx.est_depot_git():
         return 0
     depuis = ctx.git("log", "-1", "--format=%H", "--", MEM, ".ai/inbox").stdout.strip()
@@ -1678,7 +1792,7 @@ def commits_sans_memoire(ctx):
         depuis = (ctx.git("log", "--diff-filter=A", "--format=%H", "--", CONFIG).stdout.split() or [""])[-1]
     if not depuis:
         return 0
-    r = ctx.git("rev-list", "--count", f"{depuis}..HEAD", "--", ".", ":(exclude).ai")
+    r = ctx.git("rev-list", "--count", f"{depuis}..HEAD", "--", ".", *(f":(exclude){g}" for g in GERES))
     return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
 
 
@@ -1868,7 +1982,7 @@ def activite_session(transcript):
             entree = b.get("input") or {}
             if b.get("name") in OUTILS_EDITION:
                 chemin = str(entree.get("file_path") or entree.get("notebook_path") or "")
-                if "/.ai/" not in chemin:
+                if not chemin_gere(chemin):
                     modifies.add(chemin)
             elif b.get("name") == "Bash" and "ai-env memory propose" in str(entree.get("command", "")):
                 propose = True
@@ -1890,14 +2004,14 @@ def lire_entree_hook():
 
 
 def changements_git(ctx):
-    """(fichiers modifiés hors .ai/, mémoire touchée) d'après git status : pour les assistants dont on ne lit pas le transcript."""
-    r = ctx.git("status", "--porcelain")
+    """(fichiers modifiés hors fichiers gérés par ai-env, mémoire touchée) d'après git status : pour les assistants dont on ne lit pas le transcript."""
+    r = ctx.git("status", "--porcelain", "--untracked-files=all")
     dehors, memoire = set(), False
     for l in r.stdout.splitlines():
         chemin = l[3:].split(" -> ")[-1].strip('"')
         if chemin.startswith((".ai/memory", ".ai/inbox")):
             memoire = True
-        elif not chemin.startswith(".ai/"):
+        elif not chemin_gere(chemin) and chemin.rstrip("/") != ".ai":
             dehors.add(chemin)
     return dehors, memoire
 

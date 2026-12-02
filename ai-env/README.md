@@ -27,7 +27,7 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis instal
 | `ai-env context generate` | régénère le bloc d'`AGENTS.md`, les fichiers de chaque assistant et l'index |
 | `ai-env memory search "<mots>"` / `--tag <étiquette>` | cherche dans la mémoire, les propositions et les refus, par mots ou par étiquette |
 | `ai-env memory propose` | propose une connaissance (options, ou questions dans un terminal) |
-| `ai-env memory review` | relecture humaine : accepter, tout accepter pour une catégorie, refuser (avec raison), passer ; `--category` pour une seule catégorie |
+| `ai-env memory review` | relecture humaine : accepter, tout accepter pour une catégorie, refuser (avec raison), passer ; `--category` pour une seule catégorie. Refusée quand elle est lancée par un assistant (variables `CLAUDECODE`, `COPILOT_CLI`, `GEMINI_CLI`), même avec `--accept` |
 | `ai-env memory review --stale` | connaissances dont un fichier cité a changé : confirmer, mettre à jour, archiver |
 | `ai-env memory archive <id>` | archive une connaissance |
 | `ai-env sync` | commit de la mémoire, `git pull --rebase`, envoi seulement sur accord (`--push`) |
@@ -50,12 +50,13 @@ CLAUDE.md                 bloc ai-env : @AGENTS.md, @.ai/memory/index.md, @.ai/a
 .ai/agents/<assistant>.md consignes propres à un assistant (facultatif)
 .ai/integrations/         modules installés et leurs réglages sans secret
 .ai/local/                propre à la machine, ignoré par git
-Makefile                  make test rempli si pytest, npm test, go test ou cargo test est reconnu
+Makefile                  make test rempli si pytest, unittest, npm test, go test ou cargo test est reconnu
+                          (+ npm test des sous-dossiers comme frontend/ ; Python du .venv s'il existe)
 ```
 
 Fichiers selon les assistants : voir le tableau plus bas. Hooks : `.claude/settings.json`, `.github/hooks/ai-env.json`, `.gemini/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`. Les fichiers existants sont gardés : seuls des blocs balisés `<!-- ai-env:debut/fin -->` ou les entrées d'ai-env sont ajoutés, vos propres réglages et hooks restent.
 
-Pour Claude Code, il ajoute aussi les réglages `.claude/settings.json` (permissions, serveurs MCP pré-approuvés, plugins) et `.mcp.json`. Les secrets (jeton Jira) ne sont jamais écrits dans le projet.
+Pour Claude Code (et seulement s'il fait partie des assistants choisis), il ajoute aussi les réglages `.claude/settings.json` (permissions, serveurs MCP pré-approuvés, plugins) ; `.mcp.json` est écrit pour les serveurs MCP de portée projet. Les secrets (jeton Jira) ne sont jamais écrits dans le projet.
 
 ## La mémoire
 
@@ -85,7 +86,7 @@ Contrôles : catégorie, titre d'une ligne, **source obligatoire**, texte de 40 
 
 Une connaissance qui cite des fichiers (`files:`) est **à revoir** quand l'un d'eux disparaît ou change (commit) après sa date : `status` et `doctor` le signalent, `memory review --stale` permet de la confirmer (champ `verified:` mis à la date du jour), de la mettre à jour ou de l'archiver.
 
-Pour tous les assistants, `status`, `sync` et `doctor` rappellent quand 5 commits hors `.ai/` ont été faits depuis la dernière connaissance.
+Pour tous les assistants, `status`, `sync` et `doctor` rappellent quand 5 commits hors des fichiers gérés par ai-env ont été faits depuis la dernière connaissance. Les fichiers gérés sont `.ai/memory`, `.ai/inbox`, `.ai/agents`, `.ai/integrations`, `.ai/local` et `.ai/config.yaml` : le reste de `.ai/` (par exemple `.ai/docs/`) compte comme du travail du projet.
 
 Les **étiquettes** (`tags:`, posées avec `memory propose --tags devis,ticket`) regroupent les connaissances d'un même sujet, au-delà des quatre catégories : `memory search --tag devis` les rend toutes, et l'index les affiche (`#devis`). Elles sont choisies par vous ou par l'assistant (en reprenant les existantes) : minuscules, sans espace.
 
@@ -107,7 +108,7 @@ Claude Code est essayé en vrai ; les hooks de Copilot CLI, Gemini CLI, Cursor e
 
 ### Rappel de fin de session
 
-Les assistants ne proposent pas spontanément ce qu'ils apprennent (essai du 2026-11-23). ai-env installe donc, pour chaque assistant, un hook de fin de réponse : si la session a modifié des fichiers (hors `.ai/`) sans rien proposer à la mémoire, il le rappelle **une fois par session**, sans appel au modèle. Réglage `stop_reminder` dans `config.yaml` :
+Les assistants ne proposent pas spontanément ce qu'ils apprennent (essai du 2026-11-23). ai-env installe donc, pour chaque assistant, un hook de fin de réponse : si la session a modifié des fichiers (hors fichiers gérés par ai-env) sans rien proposer à la mémoire, il le rappelle **une fois par session**, sans appel au modèle. Réglage `stop_reminder` dans `config.yaml` :
 
 - `block` (défaut, choisi après l'essai) : l'assistant doit répondre au rappel avant de s'arrêter (un tour de plus, environ 0,001 $ avec Haiku) ; il propose ou dit que rien n'est à garder.
 - `message` : un message pour vous seulement (Claude Code, Gemini CLI) ; à vous de demander « propose à la mémoire ce que tu as appris ».
@@ -134,10 +135,11 @@ Un module = un fichier dans `catalog/`. Tous les champs sauf les cinq premiers s
 | `order`, `profiles` | ordre de passage ; profils où le module est proposé par défaut (vide = au choix) |
 | `conflicts` | modules qui font le même travail : un seul des deux est installé |
 | `detect`, `install` (`linux`, `mac`, `windows`), `install_help` | binaire : test de présence (PATH et `~/.local/bin`), puis commande d'installation |
-| `configure`, `gitignore` | commandes lancées une fois par machine ; lignes ajoutées à .gitignore |
-| `uninstall` | commandes qui annulent `configure` sur la machine, proposées par `module remove` (rtk : `rtk init -g --uninstall`) |
+| `configure`, `gitignore` | commandes lancées une fois par machine (une liste, ou une liste par assistant : `{"copilot": [...], "*": [...]}`) ; lignes ajoutées à .gitignore |
+| `uninstall` | commandes qui annulent `configure` sur la machine, proposées par `module remove` ; liste ou liste par assistant, comme `configure` |
 | `telemetry` (`info`, `disable`) | signalée à l'installation ; `disable` est proposé |
-| `settings` | fusionné dans `.claude/settings.json` |
+| `settings` | fusionné dans `.claude/settings.json` (si Claude Code est choisi) |
+| `{ai_env}` | dans `install`, `configure` et `uninstall` : dossier d'ai-env (scripts fournis, comme `scripts/install-rtk.ps1`) |
 | `mcp` (`name`, `scope` project ou local, `config`) | serveur MCP ; `{CLE}` est remplacé par une valeur demandée |
 | `ask` (`key`, `question`, `secret`) | valeurs à demander (adresse, jeton) |
 | `plugin` (`name`, `marketplace`, `source`) | plugin Claude Code activé pour le projet |
@@ -148,7 +150,7 @@ Les commandes des modules sont lancées sans entrée clavier : les questions des
 | Module | Profils par défaut | Ce que fait ai-env |
 |---|---|---|
 | permissions-base | tous | interdit `.env`, `secrets/`, `*.pem`, `*.key` ; autorise make, git status/diff/log, rtk |
-| rtk | tous | installe, puis `rtk init -g --auto-patch` (hook global, signalé) |
+| rtk | tous | installe (Windows : `scripts/install-rtk.ps1`, somme SHA-256 vérifiée ; `RTK_EDITION=oss` pour l'édition Apache-2.0), puis `rtk init -g` pour chaque assistant choisi (`--copilot`, `--gemini`, `--codex`, `--agent cursor` ; hook global, signalé) |
 | CodeGraph | solo, team | installe, serveur MCP, permissions, `codegraph init`, propose de couper sa télémétrie |
 | Serena | au choix | exclu si CodeGraph est choisi (et inversement) |
 | Context7 | au choix | serveur MCP http |
@@ -168,7 +170,7 @@ Modules présents et configurés sur cette machine, programme installé dans `~/
 
 ## Limites connues (0.1)
 
-- Réglages et serveurs MCP écrits pour Claude Code seulement ; les autres assistants reçoivent les instructions et la mémoire.
+- Réglages et serveurs MCP écrits pour Claude Code seulement ; les autres assistants reçoivent les instructions, la mémoire et la configuration des modules qui le prévoient (rtk).
 - Pas encore de serveur MCP pour la mémoire : les assistants passent par la commande `ai-env`.
 - Testé sous Linux et sous Windows (lanceur `ai-env.cmd`, ajout au PATH à faire soi-même). macOS probable.
 - Copilot CLI lit aussi les hooks de `.claude/settings.json` et les exécute sous PowerShell sous Windows : les commandes d'ai-env finissent donc par `; exit 0`, valable dans les deux shells, et `.github/hooks/ai-env.json` a une variante `powershell`. Un hook `preToolUse` qui échoue refuserait l'outil.

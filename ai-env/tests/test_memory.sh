@@ -7,11 +7,15 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
 ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@exemple.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@exemple.invalid
-unset CLAUDECODE AI_ENV_AGENT
+# Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1; export USERPROFILE="$(cygpath -w "$HOME")" ;; *) WINDOWS= ;; esac
+chemin() { if [ -n "$WINDOWS" ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+unset CLAUDECODE COPILOT_CLI GEMINI_CLI AI_ENV_AGENT   # lancés depuis un assistant, les tests se comporteraient autrement
 ECHECS=0
 ok()  { echo "  ok   $1"; }
 ko()  { echo "  ÉCHEC $1"; ECHECS=$((ECHECS+1)); }
 verifie() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
+verifie_unix() { if [ -n "$WINDOWS" ]; then echo "  ignoré sous Windows : $1"; else verifie "$@"; fi; }
 
 CAT="$T/catalogue"; mkdir -p "$CAT"   # catalogue vide : seule la mémoire est testée
 P="$T/projet"; mkdir -p "$P"
@@ -49,6 +53,14 @@ verifie "index mis à jour" 'grep -q "^- exp-001 rndc reload échoue" "$INDEX" &
 verifie "agent inconnu hors terminal" 'grep -qx "agent: unknown" "$P"/.ai/memory/experiences/exp-001-*.md'
 CLAUDECODE=1 ae memory propose --category experiences --title "Les tests de zone demandent named-checkconf" --source "Makefile" --text "Lancer make test." > /dev/null
 verifie "agent deviné dans Claude Code" 'grep -qx "agent: claude-code" "$P"/.ai/memory/experiences/exp-002-*.md'
+
+echo "review : refusée quand un assistant la lance"
+for v in CLAUDECODE COPILOT_CLI GEMINI_CLI; do
+  env "$v=1" python3 "$AE" --dir "$P" --catalog "$CAT" memory review --accept dec-001 > "$T/ra.txt" 2>&1; code=$?
+  verifie "$v : --accept refusé, proposition gardée" '[ $code -ne 0 ] && grep -q "propre terminal" "$T/ra.txt" && [ -f "$P/.ai/inbox/proposed/$F1" ]'
+done
+COPILOT_CLI=1 python3 "$AE" --dir "$P" --catalog "$CAT" memory review --stale > "$T/ra.txt" 2>&1; code=$?
+verifie "COPILOT_CLI : --stale refusé aussi" '[ $code -ne 0 ] && grep -q "propre terminal" "$T/ra.txt"'
 
 echo "review : accepter"
 echo "travail en cours" > "$P/autre.txt"; git -C "$P" add autre.txt
@@ -139,7 +151,8 @@ ae memory review --reject ope-003 --reject ope-004 --reason "doublon de ope-002"
 echo "Renforcement : relecture par catégorie et « tout accepter »"
 for t in "Premier fait" "Deuxième fait" "Troisième fait"; do ae memory propose --category decisions --title "Décision $t" --source "réunion" --text "Contenu $t." > /dev/null; done
 ae memory propose --category architecture --title "Schéma réseau des serveurs" --source "named.conf" --text "ns1 et ns2 sur le même réseau." > /dev/null
-pty() { python3 - "$@" <<'PY'
+pty() { [ -n "$WINDOWS" ] && return 0   # pas de module pty sous Windows
+python3 - "$@" <<'PY'
 import os, pty, sys, time, select
 reponses = sys.argv[1].split(","); cmd = sys.argv[2:]
 pid, fd = pty.fork()
@@ -164,13 +177,13 @@ os.waitpid(pid, 0)
 PY
 }
 pty "t" python3 "$AE" --dir "$P" --catalog "$CAT" memory review --category decisions > "$T/rv1.txt"
-verifie "« t » accepte la catégorie entière en une touche" 'grep -q "3 acceptée(s), 0 refusée(s), 0 en attente" "$T/rv1.txt" && [ "$(grep -c "\[a\]ccepter" "$T/rv1.txt")" = 1 ]'
+verifie_unix "« t » accepte la catégorie entière en une touche" 'grep -q "3 acceptée(s), 0 refusée(s), 0 en attente" "$T/rv1.txt" && [ "$(grep -c "\[a\]ccepter" "$T/rv1.txt")" = 1 ]'
 verifie "--category : les autres catégories restent en attente" 'ls "$P/.ai/inbox/proposed/" | grep -q "^arc-002-" && ! grep -q "Schéma réseau" "$T/rv1.txt"'
 ae memory review --accept arc-002 > /dev/null
-CLAUDECODE=1 pty "experiences,Fait tapé par une personne,terminal,Saisi à la main.," python3 "$AE" --dir "$P" --catalog "$CAT" memory propose > /dev/null
-verifie "champs tapés en réponse aux questions : auteur « humain », même depuis Claude Code" 'grep -qx "agent: human" "$P"/.ai/memory/experiences/*fait-tape-par-une-personne.md'
+pty "experiences,Fait tapé par une personne,terminal,Saisi à la main.," python3 "$AE" --dir "$P" --catalog "$CAT" memory propose > /dev/null
+verifie_unix "champs tapés en réponse aux questions : auteur « humain »" 'grep -qx "agent: human" "$P"/.ai/memory/experiences/*fait-tape-par-une-personne.md'
 CLAUDECODE=1 pty "" python3 "$AE" --dir "$P" --catalog "$CAT" memory propose --category experiences --title "Fait donné en options" --source "script" --text "Par un assistant dans un pseudo-terminal." > /dev/null
-verifie "toutes les options données dans un pseudo-terminal : pas « humain »" 'grep -qx "agent: claude-code" "$P"/.ai/memory/experiences/*fait-donne-en-options.md'
+verifie_unix "toutes les options données dans un pseudo-terminal : pas « humain »" 'grep -qx "agent: claude-code" "$P"/.ai/memory/experiences/*fait-donne-en-options.md'
 
 echo "Renforcement : connaissances à revoir"
 mkdir -p "$P/zones" && echo "@ IN SOA" > "$P/zones/db.exemple.fr"   # cité par ope-002
@@ -182,9 +195,9 @@ ae status > "$T/ar0.txt"
 verifie "status signale les connaissances à revoir" 'grep -q "À revoir   : 1 → ai-env memory review --stale" "$T/ar0.txt"'
 ID="$(basename "$F" | cut -d- -f1-2)"
 pty "m,Les options globales sont dans named.conf.options.," python3 "$AE" --dir "$P" --catalog "$CAT" memory review --stale > "$T/ar1.txt"
-verifie "mise à jour interactive : nouveau texte, date de vérification" 'grep -q "named.conf.options" "$F" && grep -q "^verified: 20" "$F" && grep -q "1 mise(s) à jour" "$T/ar1.txt"'
+verifie_unix "mise à jour interactive : nouveau texte, date de vérification" 'grep -q "named.conf.options" "$F" && grep -q "^verified: 20" "$F" && grep -q "1 mise(s) à jour" "$T/ar1.txt"'
 ae memory review --stale > "$T/ar2.txt"
-verifie "après vérification : plus rien à revoir" 'grep -q "Aucune connaissance à revoir" "$T/ar2.txt"'
+verifie_unix "après vérification : plus rien à revoir" 'grep -q "Aucune connaissance à revoir" "$T/ar2.txt"'
 sed -i 's/^verified: .*/verifie: 2026-01-02/' "$F"
 ae memory review --stale --archive "$ID" > /dev/null
 verifie "--archive : statut archive, hors de l'index" 'grep -qx "status: archived" "$F" && ! grep -q "$ID" "$INDEX"'
@@ -264,7 +277,7 @@ cat > "$TR" <<'J'
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/x/named.conf.local"}}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"python3 scripts/verifier.py"}}]}}
 J
-stop() { printf '{"session_id":"%s","transcript_path":"%s","stop_hook_active":%s}' "$1" "$2" "${3:-false}" | python3 "$AE" --dir "$P" hook stop; }
+stop() { printf '{"session_id":"%s","transcript_path":"%s","stop_hook_active":%s}' "$1" "$(chemin "$2")" "${3:-false}" | python3 "$AE" --dir "$P" hook stop; }
 verifie "mode bloquer par défaut dans config.yaml" 'grep -q "^stop_reminder: block" "$P/.ai/config.yaml"'
 stop s0 "$TR" > "$T/h0.txt"; code=$?
 verifie "défaut : Claude doit répondre au rappel, code 0" '[ $code -eq 0 ] && grep -q "\"decision\": \"block\"" "$T/h0.txt" && grep -q "1 fichier(s) modifié(s)" "$T/h0.txt"'
@@ -372,4 +385,8 @@ ae doctor > "$T/y5.txt"
 verifie "doublon hors synchronisation : signalé par doctor" 'grep -q "identifiant ope-001 en double" "$T/y5.txt"'
 
 echo
+echo "Copilot CLI"
+COPILOT_CLI=1 ae memory propose --category experiences --title "Copilot CLI propose aussi" --source "essai" --text "Agent deviné." > /dev/null
+verifie "agent deviné dans Copilot CLI" 'grep -qx "agent: copilot" "$P"/.ai/memory/experiences/*copilot-cli-propose-aussi.md'
+
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
