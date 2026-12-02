@@ -2279,6 +2279,7 @@ ECRITURE_BASH = re.compile(r"(?<![<>&\d])>{1,2}(?!&)|\btee\b|\bsed\b[^|;&]*\s-i|
 ECRITURE_PS = re.compile(r"(?<![\w.\\/:-])(set-content|add-content|out-file|new-item|remove-item|move-item|copy-item|rename-item"
                          r"|clear-content|set-item|export-\w+|sc|ac|ni|ri|del|erase|rd|rmdir|mi|move|cpi|copy|ren|rni"
                          r"|clc|md|mkdir|py)(?![\w.\\/:-])|\[(system\.)?io\.(file|directory)\]::", re.I)
+LECTEURS = {"grep", "rg", "findstr", "select-string", "sls", "cat", "get-content", "gc", "type"}
 CHEMIN_PROTEGE = re.compile(r"\.ai[\\/]+(memory|inbox)", re.I)
 
 
@@ -2308,7 +2309,9 @@ def bash_ecrit_memoire(commande):
         if not CHEMIN_PROTEGE.search(m):
             continue
         sans_redir = re.sub(r"\d?>&\d|[12]?>\s*/dev/null|[1-6*]?>\s*\$null", "", m, flags=re.I)
-        if ECRITURE_BASH.search(sans_redir) or ECRITURE_PS.search(sans_redir):
+        # « grep copy .ai/memory/… » : mot cherché, pas une écriture (sauf sous-commande : $(…), {…}, `…`, & …)
+        lecture = premier_mot(m) in LECTEURS and not re.search(r"[({`&]", sans_redir)
+        if ECRITURE_BASH.search(sans_redir) or (not lecture and ECRITURE_PS.search(sans_redir)):
             return True
     return False
 

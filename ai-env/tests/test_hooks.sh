@@ -48,10 +48,12 @@ verifie "Copilot : bash qui écrit dans .ai/inbox refusé, view autorisé" 'pre 
 verifie "Copilot (format compatible snake_case) : Write refusé" 'pre copilot "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\".ai/memory/x.md\"}}" | grep -q deny'
 ps_copilot() { python3 -c 'import json,sys; print(json.dumps({"toolName":"powershell","toolArgs":json.dumps({"command":sys.argv[1]})}))' "$1" | python3 "$AE" --dir "$P" hook pretool --format copilot; }
 for c in 'Set-Content .ai\inbox\proposed\a.md x' 'Remove-Item -Recurse .AI\Memory\decisions' '"x" | Out-File -FilePath .ai/memory/a.md' \
-         "[System.IO.File]::WriteAllText('.ai\\memory\\a.md','x')" 'ni .ai\memory\a.md' 'echo x > .ai\memory\a.md' 'echo "x > .ai/memory/a.md'; do
+         "[System.IO.File]::WriteAllText('.ai\\memory\\a.md','x')" 'ni .ai\memory\a.md' 'echo x > .ai\memory\a.md' 'echo "x > .ai/memory/a.md' \
+         'cat $(del .ai\memory\a.md)' 'type .ai\memory\a.md & del .ai\memory\b.md' 'grep x .ai/memory/a.md > .ai/memory/b.md'; do
   verifie "Copilot sous Windows : écriture refusée : $c" 'ps_copilot "$c" | grep -q deny'
 done
-for c in 'Get-Content .ai\memory\index.md' 'Select-String -Path .ai\memory\*.md -Pattern ttl 2>$null' \
+for c in 'grep copy .ai/memory/index.md 2>&1' 'rg del .ai/memory' 'Select-String -Pattern copy -Path .ai\memory\index.md' \
+         'Get-Content .ai\memory\index.md' 'Select-String -Path .ai\memory\*.md -Pattern ttl 2>$null' \
          '& C:\outils\ai-env\ai-env.cmd memory propose --title t --source ".ai\memory\index.md"' \
          'python "C:\outils\ai-env\ai-env" memory archive dec-001 ; type .ai\memory\index.md'; do
   verifie "Copilot sous Windows : autorisé : $c" '[ -z "$(ps_copilot "$c")" ]'
