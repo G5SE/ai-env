@@ -302,7 +302,7 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 d["detect"] = "true"; d["install"] = {"linux": "true", "mac": "true", "windows": "true"}
 json.dump(d, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)
 EOF
-P13="$T/projet13"; mkdir -p "$P13/frontend/node_modules/@angular/core" "$P13/api"
+P13="$T/projet13"; mkdir -p "$P13/node_modules/@angular/core" "$P13/frontend" "$P13/api"
 echo '{}' > "$P13/frontend/angular.json"; echo '<Project/>' > "$P13/api/Api.csproj"
 s13() { python3 "$AE" --dir "$P13" --catalog "$CATS" "$@" < /dev/null; }
 s13 init --yes --profile minimal --agents claude-code,copilot > /dev/null; s13 --yes module install serena > /dev/null
@@ -312,16 +312,17 @@ s13 doctor > "$T/s1.txt"
 verifie "doctor : project.yml absent signalé, Angular à ajouter à la main" 'grep -q "project.yml absent" "$T/s1.txt" && grep -q "sauf Angular" "$T/s1.txt"'
 mkdir -p "$P13/.serena"; printf 'project_name: p13\nlanguages:\n- python\n- typescript\nignored_paths: []\n' > "$P13/.serena/project.yml"
 s13 doctor > "$T/s2.txt"
-verifie "doctor : angular et csharp manquants signalés (projets dans des sous-dossiers)" 'grep -q "Angular (frontend/angular.json), mais « angular » absent" "$T/s2.txt" && grep -q ".NET (api/Api.csproj), mais « csharp » absent" "$T/s2.txt"'
-printf 'languages: [csharp, angular, typescript]  # commentaire\n' > "$P13/.serena/project.yml"
+verifie "doctor : ancienne clé languages: lue, angular et csharp manquants signalés (projets dans des sous-dossiers)" 'grep -q "Angular (frontend/angular.json), mais « angular » absent de language_servers:" "$T/s2.txt" && grep -q ".NET (api/Api.csproj), mais « csharp » absent" "$T/s2.txt" && ! grep -q "« python » absent" "$T/s2.txt"'
+printf 'language_servers: [csharp, angular, typescript]  # commentaire\n' > "$P13/.serena/project.yml"
 s13 doctor > "$T/s3.txt"
-verifie "doctor : liste entre crochets lue, typescript à retirer avec angular" 'grep -q "retirer « typescript » et « html »" "$T/s3.txt" && ! grep -q "absent de languages" "$T/s3.txt"'
-printf 'languages:\n  - name: csharp_omnisharp\n  - name: angular\n' > "$P13/.serena/project.yml"
+verifie "doctor : liste entre crochets lue, typescript à retirer avec angular" 'grep -q "retirer « typescript » et « html »" "$T/s3.txt" && ! grep -q "absent de language_servers" "$T/s3.txt"'
+printf 'project_name: p13\nlanguage_servers:\n  - csharp_omnisharp\n  - angular\nlanguages_note: x\n' > "$P13/.serena/project.yml"
 s13 doctor > "$T/s4.txt"
 verifie "doctor : forme « - name: », variante csharp_omnisharp acceptée, rien à signaler" 'grep -q "configuration et langages cohérents" "$T/s4.txt"'
-rm -rf "$P13/frontend/node_modules"
+mv "$P13/node_modules" "$P13/frontend/node_modules"
 s13 doctor > "$T/s5.txt"
-verifie "doctor : npm install manquant pour le serveur Angular" 'grep -q "npm install » dans frontend" "$T/s5.txt"'
+verifie "doctor : @angular/core seulement dans frontend/node_modules, signalé (Serena le cherche à la racine)" 'grep -q "cherche @angular/core dans node_modules à la racine du projet" "$T/s5.txt" && grep -q "frontend/node_modules ne suffit pas" "$T/s5.txt" && grep -q "workspace npm" "$T/s5.txt"'
+mv "$P13/frontend/node_modules" "$P13/node_modules"
 python3 - "$P13/.mcp.json" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1])); d["mcpServers"]["serena"] = {"type": "stdio", "command": "uvx", "args": ["--from", "git+https://github.com/oraios/serena", "serena", "start-mcp-server"]}
@@ -331,6 +332,7 @@ s13 doctor > "$T/s6.txt"
 verifie "doctor : ancienne configuration (uvx) signalée, avec la commande qui la met à jour" 'grep -q "configuration ancienne dans .mcp.json" "$T/s6.txt" && grep -q "ai-env module install serena" "$T/s6.txt"'
 s13 --yes module install serena > /dev/null
 verifie "module install serena : .mcp.json remis à jour" 'json "$P13/.mcp.json" "assert d[\"mcpServers\"][\"serena\"][\"command\"]==\"serena\""'
+verifie "Serena sous Windows : uv avec le magasin de certificats du système (proxy)" 'json "$ICI/catalog/serena.json" "w=d[\"install\"][\"windows\"]; assert \"UV_SYSTEM_CERTS=true\" in w and \"UV_NATIVE_TLS=true\" in w and w.index(\"UV_SYSTEM_CERTS\") < w.index(\"uv tool install\")"'
 verifie "Serena du catalogue : contexte claude-code, projet du dossier courant" 'grep -q "\"claude-code\"" "$ICI/catalog/serena.json" && grep -q "project-from-cwd" "$ICI/catalog/serena.json" && ! grep -q ide-assistant "$ICI/catalog/serena.json"'
 ctx_serena() { json "$P13/.mcp.json" "a=d[\"mcpServers\"][\"serena\"][\"args\"]; print(a[a.index(\"--context\")+1])"; }
 s13 init --yes --agents copilot > /dev/null
