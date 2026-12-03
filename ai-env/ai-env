@@ -320,8 +320,8 @@ def chercher_secret(texte, motifs=SECRETS):
 def a_du_contenu(p):
     """Vrai si le fichier contient autre chose que des titres, des commentaires et des lignes vides."""
     try:
-        texte = Path(p).read_text(encoding="utf-8")
-    except OSError:
+        texte = lire_texte(Path(p))
+    except (OSError, Erreur):
         return False
     texte = re.sub(r"<!--.*?-->", "", texte, flags=re.S)
     return any(l.strip() and not l.lstrip().startswith("#") for l in texte.splitlines())
@@ -341,6 +341,14 @@ def plateforme():
 
 def dossier_local_bin():
     return Path.home() / ".local" / "bin"
+
+
+def lire_texte(p):
+    """Texte UTF-8 (BOM éventuel ignoré : Bloc-notes l'ajoute) ; un autre encodage donne une erreur claire, pas une trace."""
+    try:
+        return Path(p).read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise Erreur(f"{p} n'est pas en UTF-8 : l'enregistrer en UTF-8 (ai-env lit et écrit ses fichiers en UTF-8)")
 
 
 def ecrire_texte(p, contenu):
@@ -503,7 +511,7 @@ class Contexte:
 
     def ecrire(self, rel, contenu, decrire):
         p = self.chemin(rel)
-        if p.exists() and p.read_text(encoding="utf-8") == contenu:
+        if p.exists() and lire_texte(p) == contenu:
             return False
         if decrire:
             self.action(decrire)
@@ -526,14 +534,14 @@ class Contexte:
 
     def lire(self, rel):
         p = self.chemin(rel)
-        return p.read_text(encoding="utf-8") if p.exists() else ""
+        return lire_texte(p) if p.exists() else ""
 
     def lire_json(self, rel):
         p = self.chemin(rel)
         if not p.exists():
             return {}
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            return json.loads(lire_texte(p))
         except json.JSONDecodeError as e:
             raise Erreur(f"{rel} n'est pas un JSON valide ({e}). Corrigez-le avant de relancer.")
 
@@ -641,7 +649,7 @@ def charger_catalogue(dossier):
     outils = {}
     for f in sorted(dossier.glob("*.json")):
         try:
-            o = module_interne(json.loads(f.read_text(encoding="utf-8")))
+            o = module_interne(json.loads(lire_texte(f)))
         except json.JSONDecodeError as e:
             raise Erreur(f"Catalogue : {f.name} invalide ({e})")
         manque = [MODULE_EN.get(c, c) for c in ("id", "nom", "description", "type", "question") if c not in o]
@@ -678,7 +686,7 @@ def ecrire_integration(ctx, oid, valeurs):
 
 # --- connaissances -------------------------------------------------------------------------------
 def lire_connaissance(p):
-    t = Path(p).read_text(encoding="utf-8")
+    t = lire_texte(Path(p))
     if not t.startswith("---\n"):
         raise Erreur(f"{p} : en-tête « --- » manquant")
     fin = t.find("\n---", 3)
@@ -902,7 +910,7 @@ def ecrire_index(ctx, cfg):
 
 # --- arborescence, instructions et fichiers des assistants ---------------------------------------
 def modele(nom):
-    return (ICI / "templates" / nom).read_text(encoding="utf-8")
+    return lire_texte((ICI / "templates" / nom))
 
 
 PYTHON_MAKE = "PYTHON ?= $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python3)\n\n"
@@ -911,8 +919,8 @@ PYTHON_MAKE = "PYTHON ?= $(firstword $(wildcard .venv/Scripts/python.exe .venv/b
 def test_npm(pj):
     """Commande npm test du package.json, ou None ; « ng test » est lancé une fois, sans surveillance."""
     try:
-        test = (json.loads(pj.read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
-    except (json.JSONDecodeError, OSError, AttributeError):
+        test = (json.loads(lire_texte(pj)).get("scripts") or {}).get("test", "")
+    except (json.JSONDecodeError, OSError, AttributeError, Erreur):
         return None
     if not test or "no test specified" in test:
         return None
@@ -1093,7 +1101,7 @@ def migrer_noms(ctx):
         ctx.ecrire(CONFIG, migrer_config_texte(texte), f"{CONFIG} : noms passés en anglais")
     n = 0
     for c in connaissances(ctx):
-        brut = c["chemin"].read_text(encoding="utf-8")
+        brut = lire_texte(c["chemin"])
         entete = brut.split("\n---", 1)[0]
         if ANCIENS_CHAMPS.search(entete) or re.search(r"^status: (actif|perime|archive)\s*$", entete, re.M):
             n += 1
@@ -1235,7 +1243,7 @@ def importer_architecture(ctx):
     if not p.exists() or any(c.get("source") == "docs/architecture.md" for c in connaissances(ctx)):
         return
     sections, titre, corps = [], None, []
-    for ligne in p.read_text(encoding="utf-8").splitlines():
+    for ligne in lire_texte(p).splitlines():
         if ligne.startswith("## "):
             if titre:
                 sections.append((titre, "\n".join(corps).strip()))
@@ -1802,7 +1810,7 @@ def cmd_memory_import(ctx, args):
     tags = lire_tags(args.tags)
     deja = {c.get("source") for c in connaissances(ctx)}
     ids, faits, ecartes = [], 0, []
-    for titre, corps in sections_markdown(p.read_text(encoding="utf-8"), args.niveau):
+    for titre, corps in sections_markdown(lire_texte(p), args.niveau):
         source = f"{rel}#{slug(titre)}"
         if not corps:
             continue
@@ -2395,8 +2403,8 @@ def activite_session(transcript):
     """(fichiers modifiés, proposition faite) d'après le transcript de la session, sans appel au modèle."""
     modifies, propose = set(), False
     try:
-        lignes = Path(transcript).read_text(encoding="utf-8").splitlines()
-    except (OSError, TypeError):
+        lignes = lire_texte(Path(transcript)).splitlines()
+    except (OSError, TypeError, Erreur):
         return modifies, propose
     for l in lignes:
         try:
@@ -2793,7 +2801,7 @@ def installer_precommit(ctx, cfg):
     if dossier is None:
         return
     f = dossier / "pre-commit"
-    actuel = f.read_text(encoding="utf-8") if f.exists() else ""
+    actuel = lire_texte(f) if f.exists() else ""
     if not option_oui_non(cfg, "verifier_commit"):
         if MARQUE_PRECOMMIT in actuel:
             ctx.action("retirer la vérification avant commit (check_commit: false)")
@@ -2863,8 +2871,8 @@ def compter_lignes(p, vus=None, profondeur=0):
         if cle in vus or not p.is_file():
             return 0, []
         vus.add(cle)
-        lignes = p.read_text(encoding="utf-8").splitlines()
-    except OSError:
+        lignes = lire_texte(p).splitlines()
+    except (OSError, Erreur):
         return 0, []
     total, details = len(lignes), [(len(lignes), p)]
     if profondeur < 4:
@@ -2881,8 +2889,8 @@ def compter_lignes(p, vus=None, profondeur=0):
 
 def hooks_de(fichier):
     try:
-        d = json.loads(Path(fichier).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        d = json.loads(lire_texte(Path(fichier)))
+    except (OSError, json.JSONDecodeError, Erreur):
         return {}
     res = {}
     for evt, groupes in (d.get("hooks") or {}).items():
@@ -2997,6 +3005,12 @@ def lire_json_hors_projet(f):
     return d if isinstance(d, dict) else {}
 
 
+def chemin_normalise(x):
+    """Chemin comparable d'une machine à l'autre : realpath (noms courts Windows comme RUNNER~1, liens, jonctions),
+    casse et séparateurs selon le système."""
+    return os.path.normcase(os.path.realpath(os.path.expanduser(str(x)))).rstrip("\\/")
+
+
 def dossier_copilot():
     return Path(os.environ["COPILOT_HOME"]) if os.environ.get("COPILOT_HOME") else Path.home() / ".copilot"
 
@@ -3009,11 +3023,9 @@ def dossier_accepte_copilot(ctx):
     if not f.is_file():
         return None
     d = lire_json_hors_projet(f)
-    # realpath : noms courts Windows (CGARCI~1), liens et jonctions ramenés au même chemin que ctx.dossier
-    norme = lambda x: os.path.normcase(os.path.realpath(os.path.expanduser(str(x)))).rstrip("\\/")
-    ici = norme(ctx.dossier)
+    ici = chemin_normalise(ctx.dossier)
     for e in d.get("trustedFolders") or []:
-        e = norme(e)
+        e = chemin_normalise(e)
         if ici == e or ici.startswith(e + os.sep):
             return True
     return False
@@ -3031,8 +3043,8 @@ def serveurs_mcp_utilisateur(ctx, agents):
         for nom, conf in (d.get("mcpServers") or {}).items():
             res.append(("Claude Code, portée utilisateur", nom, conf, "user-claude", f"claude mcp remove {nom} -s user"))
         projets = d.get("projects") or {}
-        cles = {str(ctx.dossier), ctx.dossier.as_posix(), str(ctx.dossier.resolve()), ctx.dossier.resolve().as_posix()}
-        for cle in cles & set(projets):
+        ici = chemin_normalise(ctx.dossier)
+        for cle in [k for k in projets if chemin_normalise(k) == ici]:
             for nom, conf in ((projets[cle] or {}).get("mcpServers") or {}).items():
                 res.append(("Claude Code, portée locale", nom, conf, "local", f"claude mcp remove {nom} -s local"))
     if "copilot" in agents:
@@ -3176,7 +3188,7 @@ def cmd_doctor(ctx, args):
     if ctx.est_depot_git() and ctx.chemin(CONFIG).exists() and option_oui_non(cfg, "verifier_commit"):
         d_hooks = chemin_hooks_git(ctx)
         f_pc = d_hooks / "pre-commit" if d_hooks else None
-        if f_pc and MARQUE_PRECOMMIT not in (f_pc.read_text(encoding="utf-8") if f_pc.exists() else ""):
+        if f_pc and MARQUE_PRECOMMIT not in (lire_texte(f_pc) if f_pc.exists() else ""):
             alertes.append("vérification avant commit absente sur cette machine : ai-env context generate")
     chemin_cmd, dans_path = localiser("ai-env")
     if not (chemin_cmd and dans_path):
@@ -3258,7 +3270,7 @@ def cmd_doctor(ctx, args):
     for rel in (".mcp.json", ".claude/settings.json"):
         p = ctx.chemin(rel)
         if p.exists():
-            texte = p.read_text(encoding="utf-8").lower()
+            texte = lire_texte(p).lower()
             for mot in suspects:
                 for ligne in texte.splitlines():
                     if mot in ligne and ":" in ligne and "${" not in ligne and "{" + mot not in ligne:

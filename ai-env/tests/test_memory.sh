@@ -11,6 +11,7 @@ case "$(uname -s)" in
     printf '@python "%s" %%*\r\n' "$(cygpath -w "$AE")" > "$T/bin/ai-env.cmd" ;;
   *) ln -s "$AE" "$T/bin/ai-env" ;;
 esac
+export PYTHONUTF8=1   # extraits Python des tests en UTF-8 sous Windows aussi (ai-env précise lui-même l'encodage)
 export PATH="$T/bin:$PATH"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@exemple.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@exemple.invalid
 # Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
@@ -432,7 +433,11 @@ verifie "remplacer une proposition en attente : relecture humaine même en auto"
 O="$(idp "Sauvegarde MySQL")"; ar memory review --reject "$O" --reason "essai" > /dev/null
 ar memory propose --category decisions --title "Autre" --source "x" --text "y" --replaces dec-999 > "$T/rp3.txt"; code=$?
 verifie "cible inconnue : refus clair" '[ $code -eq 1 ] && grep -q "dans les propositions en attente" "$T/rp3.txt"'
-pty "r,trop tôt,a" python3 "$AE" --dir "$PR" --catalog "$CAT" memory review > "$T/rp4.txt"
+if [ -n "$WINDOWS" ]; then   # sans pseudo-terminal : même effet, pour la suite du scénario
+  ar memory review --reject "$C" --reason "trop tôt" > /dev/null; ar memory review --accept "$B" > /dev/null
+else
+  pty "r,trop tôt,a" python3 "$AE" --dir "$PR" --catalog "$CAT" memory review > "$T/rp4.txt"
+fi
 verifie_unix "relecture : la plus récente d'abord, l'ancienne cachée tant que sa remplaçante attend" 'grep -q "2 d.entre elles remplacée" "$T/rp4.txt" && [ "$(grep -c "^Proposition " "$T/rp4.txt")" = 2 ] && grep -q "$C" "$T/rp4.txt" && ! grep -q "MySQL\." "$T/rp4.txt"'
 verifie_unix "remplaçante refusée : la précédente revient, acceptée elle écarte la plus ancienne" 'grep -q "1 acceptée(s), 1 refusée(s), 1 écartée(s) car remplacée(s), 0 en attente" "$T/rp4.txt" && grep -qx "rejection_reason: remplacée par $B" "$PR"/.ai/inbox/rejected/$A-*.md && grep -q "MariaDB" "$PR"/.ai/memory/decisions/$B-*.md && ! grep -q "^replaces:" "$PR"/.ai/memory/decisions/$B-*.md'
 ar memory propose --category decisions --title "Base de données" --source "réunion 4" --text "PostgreSQL 17." --replaces "$B" > "$T/rp6.txt"; code=$?
@@ -454,7 +459,11 @@ an memory propose --category decisions --title "Journaux centralisés" --source 
 an memory propose --category decisions --title "Serveur web Apache" --source "réunion" --text "Le serveur web est Apache 2.4." --files conf/web.conf > /dev/null
 an memory review --accept dec-001 --accept dec-002 > /dev/null
 an memory propose --category decisions --title "Passage du serveur web à Nginx" --source "réunion 2" --text "Le serveur web est Nginx." --files conf/web.conf > /dev/null
-pty "n,dec-999,,n,1" python3 "$AE" --dir "$PN" --catalog "$CAT" memory review > "$T/n1.txt"
+if [ -n "$WINDOWS" ]; then
+  an memory review --accept dec-003 --replaces dec-002 > /dev/null
+else
+  pty "n,dec-999,,n,1" python3 "$AE" --dir "$PN" --catalog "$CAT" memory review > "$T/n1.txt"
+fi
 verifie_unix "option proposée, la plus proche en premier, identifiant inconnu redemandé, Entrée revient au menu" 'grep -q "Accepter comme nouvelle version" "$T/n1.txt" && grep -A1 "les plus proches d.abord" "$T/n1.txt" | grep -q "1  dec-002" && grep -q "dec-999 : introuvable" "$T/n1.txt" && [ "$(grep -c "Que faire ?" "$T/n1.txt")" = 2 ]'
 verifie_unix "nouvelle version publiée avec replaces, l'ancienne périmée et hors de l'index" 'grep -qx "replaces: dec-002" "$PN"/.ai/memory/decisions/dec-003-*.md && grep -qx "status: superseded" "$PN"/.ai/memory/decisions/dec-002-*.md && ! grep -q "dec-002" "$PN/.ai/memory/index.md"'
 an memory propose --category decisions --title "Journaux conservés un an" --source "audit" --text "Rétention d'un an." > /dev/null

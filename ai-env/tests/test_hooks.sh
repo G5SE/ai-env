@@ -11,6 +11,7 @@ case "$(uname -s)" in
     printf '@python "%s" %%*\r\n' "$(cygpath -w "$AE")" > "$T/bin/ai-env.cmd" ;;
   *) ln -s "$AE" "$T/bin/ai-env" ;;
 esac
+export PYTHONUTF8=1   # extraits Python des tests en UTF-8 sous Windows aussi (ai-env précise lui-même l'encodage)
 export PATH="$T/bin:$PATH"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@exemple.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@exemple.invalid
 # Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS

@@ -11,6 +11,7 @@ case "$(uname -s)" in
     printf '@python "%s" %%*\r\n' "$(cygpath -w "$AE")" > "$T/bin/ai-env.cmd" ;;
   *) ln -s "$AE" "$T/bin/ai-env" ;;
 esac
+export PYTHONUTF8=1   # extraits Python des tests en UTF-8 sous Windows aussi (ai-env précise lui-même l'encodage)
 export PATH="$T/bin:$PATH"   # la commande ai-env est connue, comme après init
 # Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1; export USERPROFILE="$(cygpath -w "$HOME")" ;; *) WINDOWS= ;; esac
@@ -430,5 +431,11 @@ P16="$T/projet16"; mkdir -p "$P16"; printf '# Projet\r\nRègle maison.\r\n' > "$
 python3 "$AE" --dir "$P16" --catalog "$CATS" init --yes --profile minimal --agents claude-code < /dev/null > /dev/null
 verifie "fichier existant en CRLF : gardé en CRLF, bloc ai-env compris" '[ "$(grep -c $'"'"'\r$'"'"' "$P16/AGENTS.md")" = "$(wc -l < "$P16/AGENTS.md")" ] && grep -q "ai-env:debut" "$P16/AGENTS.md"'
 verifie "fichiers créés par ai-env : fins de ligne LF, sur toutes les machines" '! grep -q $'"'"'\r'"'"' "$P16/.ai/config.yaml" "$P16/CLAUDE.md" "$P16/.claude/settings.json" "$P16/.ai/memory/index.md"'
+printf '\xef\xbb\xbf# Projet\nR\xc3\xa8gle.\n' > "$P16/GEMINI.md"; printf 'R\xe8gle en latin-1.\n' > "$P16/AGENTS.md"
+python3 "$AE" --dir "$P16" --catalog "$CATS" context generate < /dev/null > "$T/enc1.txt" 2>&1; code=$?
+verifie "fichier qui n'est pas en UTF-8 : erreur claire, pas de trace Python" '[ $code -eq 2 ] && grep -q "AGENTS.md n.est pas en UTF-8" "$T/enc1.txt" && ! grep -q Traceback "$T/enc1.txt"'
+printf '\xef\xbb\xbf# Projet\nR\xc3\xa8gle.\n' > "$P16/AGENTS.md"
+python3 "$AE" --dir "$P16" --catalog "$CATS" context generate < /dev/null > /dev/null 2>&1; code=$?
+verifie "fichier UTF-8 avec BOM (Bloc-notes) : lu, bloc ajouté, texte gardé" '[ $code -eq 0 ] && grep -q "ai-env:debut" "$P16/AGENTS.md" && grep -q "Règle." "$P16/AGENTS.md"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
