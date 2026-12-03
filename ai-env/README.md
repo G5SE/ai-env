@@ -4,7 +4,7 @@ Prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Cop
 
 Script Python 3 sans dépendance, lancé dans le terminal : **il ne consomme aucun token**. Relançable sans risque. Spécification : [`docs/ai-env.md`](../docs/ai-env.md).
 
-État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 235 vérifications) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
+État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 287 vérifications sous Linux) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
 
 ```bash
 git clone https://github.com/G5SE/ai-env.git   # une seule fois
@@ -175,7 +175,8 @@ Modules présents et configurés sur cette machine, programme installé dans `~/
 ## Limites connues (0.1)
 
 - Réglages `.claude/` pour Claude Code seulement. Serveurs MCP de portée projet dans `.mcp.json`, lu par Claude Code et par Copilot CLI (après confiance accordée au dossier ; `"type": "stdio"` accepté par Copilot CLI 1.0.119) ; portée locale (secrets) : Claude Code seulement. Codex, Cursor et Gemini CLI reçoivent les instructions, la mémoire et la configuration des modules qui le prévoient (rtk).
-- Pas encore de serveur MCP pour la mémoire : les assistants passent par la commande `ai-env`.
+- Pas de serveur MCP pour la mémoire : les assistants passent par la commande `ai-env` (choix du 2026-12-03, voir `docs/idees-ecartees.md`).
+- Codex, Cursor et Gemini CLI : support actuel gardé, sans nouvelle fonction (gel du 2026-12-03) ; les nouveautés visent Claude Code et Copilot CLI.
 - Testé sous Linux et sous Windows (lanceur `ai-env.cmd` : le `python` du PATH s'il est en 3.8 ou plus, sinon `py -3` ; ajout au PATH à faire soi-même). macOS probable.
 - Copilot CLI lit aussi les hooks de `.claude/settings.json` et les exécute sous PowerShell sous Windows : les commandes d'ai-env finissent donc par `; exit 0`, valable dans les deux shells, et `.github/hooks/ai-env.json` a une variante `powershell`. Un hook `preToolUse` qui échoue refuserait l'outil.
 - Les hooks apportés par les plugins ne sont pas comptés par `doctor`.
