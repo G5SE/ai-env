@@ -1,0 +1,42 @@
+# Tests d'ai-env sous Linux et sous Windows (Git Bash), à chaque push et pull request.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: python3 sous Windows
+        if: runner.os == 'Windows'
+        # les tests appellent python3 ; sous Windows, setup-python ne fournit que python.exe
+        run: |
+          d="$(dirname "$(command -v python)")"
+          [ -e "$d/python3.exe" ] || cp "$d/python.exe" "$d/python3.exe"
+          python3 --version
+      - name: test_ai_env.sh
+        if: always()
+        run: ./.github/lancer-test.sh ai-env/tests/test_ai_env.sh
+      - name: test_memory.sh
+        if: always()
+        run: ./.github/lancer-test.sh ai-env/tests/test_memory.sh
+      - name: test_hooks.sh
+        if: always()
+        run: ./.github/lancer-test.sh ai-env/tests/test_hooks.sh

@@ -4,7 +4,7 @@ Prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Cop
 
 Script Python 3 sans dépendance, lancé dans le terminal : **il ne consomme aucun token**. Relançable sans risque. Spécification : [`docs/ai-env.md`](../docs/ai-env.md).
 
-État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 319 vérifications sous Linux) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
+État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 328 vérifications, sous Linux et sous Windows à chaque push (`.github/workflows/tests.yml`)) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
 
 ```bash
 git clone https://github.com/G5SE/ai-env.git   # une seule fois
@@ -157,7 +157,7 @@ Les commandes des modules sont lancées sans entrée clavier : les questions des
 | permissions-base | tous | interdit `.env`, `secrets/`, `*.pem`, `*.key` ; autorise make, git status/diff/log, rtk |
 | rtk | tous | installe (Windows : `scripts/install-rtk.ps1`, somme SHA-256 vérifiée ; `RTK_EDITION=oss` pour l'édition Apache-2.0), puis `rtk init -g` pour chaque assistant choisi (`--copilot`, `--gemini`, `--codex`, `--agent cursor` ; hook global, signalé) |
 | CodeGraph | solo, team | installe, serveur MCP, permissions, `codegraph init`, propose de couper sa télémétrie |
-| Serena | au choix | exclu si CodeGraph est choisi (et inversement) ; `uv tool install -p 3.13 serena-agent` (uv installé au besoin, Linux, macOS, Windows) ; serveur MCP `serena start-mcp-server --context claude-code --project-from-cwd --add-mode no-memories` (sa mémoire est désactivée au profit de celle d'ai-env ; contexte `copilot-cli` quand Copilot CLI est le seul assistant choisi, champ `copilot_config` du catalogue) ; `doctor` vérifie `.serena/project.yml` face aux projets Angular et .NET |
+| Serena | au choix | exclu si CodeGraph est choisi (et inversement) ; `uv tool install -p 3.13 serena-agent` (uv installé au besoin, Linux, macOS, Windows) ; serveur MCP `serena start-mcp-server --context claude-code --project-from-cwd --add-mode no-memories` (sa mémoire est désactivée au profit de celle d'ai-env ; contexte `copilot-cli` quand Copilot CLI est le seul assistant choisi, champ `copilot_config` du catalogue) ; `.serena/project.yml` créé s'il manque par `serena project create --language …` (python, csharp, angular d'après les fichiers du projet) ; `doctor` vérifie `.serena/project.yml` face aux projets Angular et .NET |
 | Context7 | au choix | serveur MCP http |
 | Jira Cloud | au choix | serveur officiel Atlassian, connexion ensuite avec `/mcp` |
 | Jira d'entreprise | au choix | adresse et jeton demandés, serveur `mcp-atlassian` en portée locale |
