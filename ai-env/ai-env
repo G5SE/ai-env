@@ -1303,6 +1303,9 @@ def installer_outil(ctx, outil, local, agents, forcer=False):
             if not ctx.executer(cmd, f"installer {outil['nom']} : {cmd}"):
                 return False
 
+    if oid == "serena":
+        creer_projet_serena(ctx)
+
     # 3. réglages Claude Code du projet (seulement si Claude Code est utilisé)
     if outil.get("reglages") and claude:
         reglages = ctx.lire_json(".claude/settings.json")
@@ -1344,6 +1347,36 @@ def installer_outil(ctx, outil, local, agents, forcer=False):
     if configure and not ctx.essai:
         local["configure"][oid] = aujourdhui()
     return True
+
+
+def langages_projet_serena(ctx):
+    """Serveurs de langage de Serena pour ce projet, d'après ses fichiers : python, csharp (Roslyn), angular
+    (sans typescript ni html, qu'il couvre). Angular n'est pas détecté par Serena lui-même."""
+    langues = []
+    if fichier_projet(ctx, ("pyproject.toml", "setup.py", "requirements.txt", "*.py")):
+        langues.append("python")
+    if fichier_projet(ctx, ("*.sln", "*.slnx", "*.csproj")):
+        langues.append("csharp")
+    if fichier_projet(ctx, ("angular.json",)):
+        langues.append("angular")
+    return langues
+
+
+def creer_projet_serena(ctx):
+    """.serena/project.yml créé par « serena project create --language … » (jamais écrit à la main : seule la commande
+    garantit un fichier complet), seulement s'il n'existe pas ; sinon doctor vérifie ses langages."""
+    if ctx.chemin(".serena/project.yml").exists():
+        return
+    langues = langages_projet_serena(ctx)
+    if not langues:
+        ctx.dire("  i langages non reconnus : créer .serena/project.yml avec « serena project create » (il les détecte)")
+        return
+    cmd = "serena project create " + " ".join(f"--language {l}" for l in langues)
+    if not ctx.essai and not shutil.which("serena", path=env_etendu()["PATH"]):
+        ctx.dire(f"  ! commande serena introuvable : créer .serena/project.yml plus tard avec « {cmd} »")
+        return
+    if ctx.executer(cmd, f"créer .serena/project.yml : {cmd}") and "angular" in langues:
+        ctx.dire("  → Angular : le serveur de Serena demande « npm install » à la racine du projet")
 
 
 def commandes_agents(outil, cle, agents):

@@ -390,5 +390,34 @@ f = sys.argv[1]; t = open(f).read()
 open(f, "w").write(t.replace("lint:\n\t@echo \"make lint : non configuré pour ce projet\" && exit 1", "lint:\n\truff check ."))' "$P13/Makefile"
 s13 context generate > /dev/null
 verifie "lint configuré à la main : cité après context generate, test non configuré absent" 'grep -q "Commandes du projet : \`make lint\` (voir le Makefile)" "$P13/AGENTS.md" && ! grep -q "make test" "$P13/AGENTS.md"'
+echo "Serena : .serena/project.yml créé à l'installation"
+SB="$T/serena-bin"; mkdir -p "$SB"
+cat > "$SB/serena.py" <<'PYEOF'
+import os, sys
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "appels.txt"), "a").write(" ".join(sys.argv[1:]) + "\n")
+if sys.argv[1:3] == ["project", "create"]:
+    langues = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "--language"]
+    if os.path.exists(".serena/project.yml"):
+        sys.exit("Project already exists")
+    os.makedirs(".serena", exist_ok=True)
+    open(".serena/project.yml", "w").write("project_name: p\nlanguage_servers: [" + ", ".join(langues) + "]\n")
+PYEOF
+printf '#!/bin/sh\nexec python3 "$(dirname "$0")/serena.py" "$@"\n' > "$SB/serena"; chmod +x "$SB/serena"
+printf '@python "%%~dp0serena.py" %%*\r\n' > "$SB/serena.cmd"
+P14="$T/projet14"; mkdir -p "$P14/web" "$P14/api" "$P14/node_modules/@angular/core"
+echo '{}' > "$P14/web/angular.json"; echo '<Project/>' > "$P14/api/Api.csproj"; echo 'print(1)' > "$P14/outil.py"
+s14() { PATH="$SB:$PATH" python3 "$AE" --dir "$P14" --catalog "$CATS" "$@" < /dev/null; }
+s14 init --yes --profile minimal --agents claude-code > /dev/null; s14 --yes module install serena > "$T/sp1.txt"
+verifie "project.yml créé par serena project create, langages du projet (angular sans typescript ni html)" 'grep -qx "project create --language python --language csharp --language angular" "$SB/appels.txt" && grep -qx "language_servers: \[python, csharp, angular\]" "$P14/.serena/project.yml" && grep -q "npm install » à la racine" "$T/sp1.txt"'
+s14 --yes module install serena > /dev/null
+verifie "project.yml existant : pas recréé" '[ "$(grep -c "project create" "$SB/appels.txt")" = 1 ]'
+s14 doctor > "$T/sp2.txt"
+verifie "doctor : project.yml créé par ai-env cohérent avec le projet" 'grep -q "configuration et langages cohérents" "$T/sp2.txt"'
+P15="$T/projet15"; mkdir -p "$P15"; echo 'print(1)' > "$P15/a.py"
+PATH="$SB:$PATH" python3 "$AE" --dir "$P15" --catalog "$CATS" --yes --dry-run module install serena > "$T/sp3.txt" 2>&1
+verifie "essai : création annoncée, rien d'écrit" 'grep -q "créer .serena/project.yml : serena project create --language python" "$T/sp3.txt" && [ ! -e "$P15/.serena" ]'
+python3 "$AE" --dir "$P15" --catalog "$CATS" init --yes --profile minimal --agents claude-code < /dev/null > /dev/null
+python3 "$AE" --dir "$P15" --catalog "$CATS" --yes module install serena < /dev/null > "$T/sp4.txt"
+verifie "commande serena introuvable : commande à lancer plus tard, pas d'échec" 'grep -q "créer .serena/project.yml plus tard avec « serena project create --language python »" "$T/sp4.txt" && [ ! -e "$P15/.serena" ]'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
