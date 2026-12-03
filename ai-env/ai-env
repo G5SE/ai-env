@@ -1091,18 +1091,21 @@ def migrer_noms(ctx):
 
 def consignes_modules(ctx, cfg):
     """Une ligne d'usage par module installé qui en a une (champ « instructions » du catalogue).
-    Un serveur MCP n'est enregistré que pour Claude Code : sa ligne le dit, et disparaît sans Claude Code."""
+    Un serveur MCP n'atteint que certains assistants (agents_mcp) : la ligne les nomme si d'autres assistants
+    choisis ne l'ont pas, et disparaît si aucun ne l'a."""
     lignes = []
+    choisis = cfg.get("agents") or ["claude-code"]
     for oid in cfg.get("modules", []):
         o = ctx.catalogue.get(oid) or {}
         if not o.get("instructions"):
             continue
+        pour = ""
         if o.get("mcp"):
-            if not avec_claude(cfg.get("agents")):
+            ont = agents_mcp(o, choisis)
+            if not ont:
                 continue
-            pour = " (Claude Code)" if set(cfg.get("agents") or []) - {"claude-code"} else ""
-        else:
-            pour = ""
+            if set(choisis) - set(ont):
+                pour = f" ({', '.join({'copilot': 'Copilot CLI'}.get(a, AGENTS[a]['nom']) for a in ont)})"
         lignes.append(f"- {o['nom']}{pour} : {o['instructions']}")
     return lignes
 
@@ -1275,7 +1278,7 @@ def installer_outil(ctx, outil, local, agents, forcer=False):
 
     # 4. serveur MCP
     if outil.get("mcp"):
-        installer_mcp(ctx, outil, valeurs, claude)
+        installer_mcp(ctx, outil, valeurs, claude, agents)
 
     # 5. plugin d'une marketplace
     if outil.get("plugin") and claude:
@@ -1330,11 +1333,20 @@ def avec_claude(agents):
     return "claude-code" in (agents or ["claude-code"])
 
 
-def installer_mcp(ctx, outil, valeurs, claude=True):
+def agents_mcp(outil, agents):
+    """Assistants choisis qui reçoivent le serveur MCP du module : .mcp.json (portée projet) est lu par Claude Code
+    et par Copilot CLI ; la portée locale (secrets, ~/.claude.json) ne sert qu'à Claude Code."""
+    m = outil.get("mcp") or {}
+    lecteurs = ("claude-code", "copilot") if m.get("portee", "projet") == "projet" else ("claude-code",)
+    return [a for a in (agents or ["claude-code"]) if a in lecteurs]
+
+
+def installer_mcp(ctx, outil, valeurs, claude=True, agents=None):
     m = outil["mcp"]
     config = remplacer(m["config"], valeurs)
     if m.get("portee", "projet") == "projet":
-        # .mcp.json versionné : partagé avec l'équipe, approuvé d'avance dans settings.json
+        # .mcp.json versionné : partagé avec l'équipe ; Claude Code l'approuve par settings.json,
+        # Copilot CLI le charge après la confiance accordée au dossier (premier lancement)
         mcp = ctx.lire_json(".mcp.json")
         mcp.setdefault("mcpServers", {})
         if mcp["mcpServers"].get(m["nom"]) != config:
@@ -1344,9 +1356,12 @@ def installer_mcp(ctx, outil, valeurs, claude=True):
             reglages = ctx.lire_json(".claude/settings.json")
             fusionner(reglages, {"enabledMcpjsonServers": [m["nom"]]})
             ctx.ecrire_json(".claude/settings.json", reglages, f"approuver le serveur {m['nom']} pour ce projet")
+        if "copilot" in (agents or []):
+            ctx.dire(f"  i Copilot CLI lit aussi .mcp.json : serveur {m['nom']} chargé une fois le dossier accepté "
+                     "(question au premier lancement) ; vérifier avec /mcp.")
     elif not claude:
-        ctx.dire(f"  ! serveur MCP {m['nom']} : enregistrement automatique prévu pour Claude Code seulement ; "
-                 "ajoutez-le dans la configuration MCP de votre assistant.")
+        ctx.dire(f"  ! serveur MCP {m['nom']} : il contient des secrets, enregistré automatiquement pour Claude Code "
+                 "seulement ; pour Copilot CLI : copilot mcp add (configuration utilisateur, tous les projets).")
     else:
         # portée locale : contient des secrets, stockée par Claude Code hors du dépôt (~/.claude.json)
         cmd = ["claude", "mcp", "add-json", m["nom"], json.dumps(config), "--scope", "local"]
