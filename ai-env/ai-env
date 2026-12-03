@@ -1089,12 +1089,37 @@ def migrer_noms(ctx):
             ctx.ecrire_json(ctx.rel(f), d, None)
 
 
+def consignes_modules(ctx, cfg):
+    """Une ligne d'usage par module installé qui en a une (champ « instructions » du catalogue).
+    Un serveur MCP n'est enregistré que pour Claude Code : sa ligne le dit, et disparaît sans Claude Code."""
+    lignes = []
+    for oid in cfg.get("modules", []):
+        o = ctx.catalogue.get(oid) or {}
+        if not o.get("instructions"):
+            continue
+        if o.get("mcp"):
+            if not avec_claude(cfg.get("agents")):
+                continue
+            pour = " (Claude Code)" if set(cfg.get("agents") or []) - {"claude-code"} else ""
+        else:
+            pour = ""
+        lignes.append(f"- {o['nom']}{pour} : {o['instructions']}")
+    return lignes
+
+
+def ecrire_bloc_agents(ctx, cfg):
+    texte = modele("AGENTS.md").strip()
+    modules = consignes_modules(ctx, cfg)
+    if modules:
+        texte += "\n\n### Outils installés par ai-env\n" + "\n".join(modules)
+    bloc = DEBUT + "\n" + texte + "\n" + FIN + "\n"
+    ctx.ecrire("AGENTS.md", remplacer_bloc(ctx.lire("AGENTS.md"), bloc), "mettre à jour le bloc ai-env d'AGENTS.md")
+
+
 def generer_contexte(ctx, cfg):
     """Bloc ai-env d'AGENTS.md, fichiers propres à chaque assistant, index de la mémoire."""
     migrer_noms(ctx)
-    bloc = DEBUT + "\n" + modele("AGENTS.md").strip() + "\n" + FIN + "\n"
-    agents_md = ctx.lire("AGENTS.md")
-    ctx.ecrire("AGENTS.md", remplacer_bloc(agents_md, bloc), "mettre à jour le bloc ai-env d'AGENTS.md")
+    ecrire_bloc_agents(ctx, cfg)
     for aid in cfg.get("agents", []):
         a = AGENTS.get(aid)
         if not a:
@@ -1451,6 +1476,7 @@ def cmd_init(ctx, args):
                 modules.append(oid)
     ecrire_etat_local(ctx, local)
     ctx.maj_config("modules", modules)
+    ecrire_bloc_agents(ctx, dict(cfg, modules=modules))
     raccourci_commande(ctx)
     resume(ctx, profil, modules)
 
@@ -1468,6 +1494,7 @@ def cmd_module_install(ctx, args):
         ecrire_etat_local(ctx, local)
         if outil["id"] not in modules:
             ctx.maj_config("modules", modules + [outil["id"]])
+        ecrire_bloc_agents(ctx, dict(ctx.config(), modules=list(dict.fromkeys(modules + [outil["id"]]))))
         resume(ctx, ctx.config().get("profil", "-"), ctx.config().get("modules", []))
 
 
@@ -1541,6 +1568,7 @@ def cmd_module_remove(ctx, args):
         ctx.supprimer(f"{INTEG}/{oid}.json")
     if oid in modules:
         ctx.maj_config("modules", [x for x in modules if x != oid])
+    ecrire_bloc_agents(ctx, dict(cfg, modules=[x for x in modules if x != oid]))
     if outil.get("detecter"):
         ctx.dire(f"  i Le programme reste installé sur la machine ({outil.get('source', outil['detecter'])}) : "
                  "le désinstaller à la main s'il ne sert plus ailleurs.")

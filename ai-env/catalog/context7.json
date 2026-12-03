@@ -14,5 +14,6 @@
       "type": "http",
       "url": "https://mcp.context7.com/mcp"
     }
-  }
+  },
+  "instructions": "pour la documentation d'une bibliothèque, consulter Context7 plutôt que sa mémoire ou le web."
 }

@@ -54,5 +54,6 @@
         "mcp__codegraph__codegraph_files"
       ]
     }
-  }
+  },
+  "instructions": "avant de lire des fichiers pour comprendre le code, interroger le graphe (`codegraph_search`, `codegraph_context`, `codegraph_callers`, `codegraph_impact`)."
 }

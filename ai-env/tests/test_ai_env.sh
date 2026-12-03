@@ -257,5 +257,35 @@ python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agent
 verifie "Copilot retiré : hooks et instructions supprimés" '[ ! -e "$P10/.github" ] && [ ! -e "$P10/.ai/agents/copilot.md" ] && grep -q "@AGENTS.md" "$P10/CLAUDE.md"'
 python3 "$AE" --dir "$P10" --catalog "$CAT" init --yes --profile minimal --agents inconnu > "$T/inconnu.txt" 2>&1; code=$?
 verifie "assistant inconnu : refus" '[ $code -ne 0 ] && grep -q "inconnu" "$T/inconnu.txt"'
+
+echo "consignes des modules dans AGENTS.md"
+CATI="$T/catalogue-instructions"; mkdir -p "$CATI"
+cat > "$CATI/a-graphe.json" <<EOF
+{"id":"t-graphe","name":"Graphe","description":"d","type":"mcp","order":1,"profiles":["solo"],"question":"?",
+ "mcp":{"name":"tgraphe","scope":"project","config":{"type":"http","url":"https://graphe.test/mcp"}},
+ "instructions":"interroger le graphe avant de lire les fichiers."}
+EOF
+cat > "$CATI/b-outil.json" <<EOF
+{"id":"t-outil","name":"Outil","description":"d","type":"reglage","order":2,"profiles":[],"question":"?",
+ "instructions":"lancer outil avant de committer."}
+EOF
+cat > "$CATI/c-muet.json" <<EOF
+{"id":"t-muet","name":"Muet","description":"d","type":"reglage","order":3,"profiles":["solo"],"question":"?"}
+EOF
+P11="$T/projet11"; mkdir -p "$P11"
+ai() { python3 "$AE" --dir "$P11" --catalog "$CATI" "$@" < /dev/null; }
+ai init --yes --profile solo --agents claude-code,codex > /dev/null
+verifie "MCP : ligne marquée Claude Code quand d'autres assistants n'ont pas le serveur" 'grep -qx -- "- Graphe (Claude Code) : interroger le graphe avant de lire les fichiers." "$P11/AGENTS.md"'
+verifie "module sans consigne : rien ; titre dans le bloc ai-env" '! grep -q Muet "$P11/AGENTS.md" && sed -n "/ai-env:debut/,/ai-env:fin/p" "$P11/AGENTS.md" | grep -q "Outils installés"'
+ai --yes module install t-outil > /dev/null
+verifie "module install : ligne ajoutée, sans mention d'assistant" 'grep -qx -- "- Outil : lancer outil avant de committer." "$P11/AGENTS.md"'
+ai --yes module remove t-graphe > /dev/null
+verifie "module remove : ligne retirée" '! grep -q "Graphe" "$P11/AGENTS.md" && grep -q "Outil :" "$P11/AGENTS.md"'
+ai init --yes --agents codex > /dev/null
+ai --yes module install t-graphe > /dev/null
+verifie "sans Claude Code : pas de ligne pour un MCP qu'aucun assistant n'a" '! grep -q "Graphe" "$P11/AGENTS.md" && grep -q "Outil :" "$P11/AGENTS.md"'
+ai init --yes --agents claude-code > /dev/null
+verifie "Claude Code seul : ligne sans mention d'assistant ; init sans assistant retiré garde les modules" 'grep -qx -- "- Graphe : interroger le graphe avant de lire les fichiers." "$P11/AGENTS.md"'
+verifie "Serena du catalogue : contexte claude-code, projet du dossier courant" 'grep -q "\"claude-code\"" "$ICI/catalog/serena.json" && grep -q "project-from-cwd" "$ICI/catalog/serena.json" && ! grep -q ide-assistant "$ICI/catalog/serena.json"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
