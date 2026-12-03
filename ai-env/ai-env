@@ -781,9 +781,13 @@ def controles(ctx, c, ignorer=None, avertissements=None):
             break
     autres = [k for k in connaissances(ctx) if k.get("chemin") != ignorer]
     for k in autres:
+        if c.get("remplace") and k["lieu"] != "refuse" and k.get("id") == c["remplace"]:
+            continue   # la version remplacée peut porter le même titre
         if k["lieu"] == "refuse" and titre:
             message = f"{k.get('id')} déjà refusée ({k.get('raison_refus', 'sans raison')}) : {ctx.rel(k['chemin'])}"
-            if tres_proche(k.get("titre", ""), titre):
+            # écartée parce qu'une version plus récente l'a remplacée : son titre peut revenir, avec relecture
+            remplacee = str(k.get("raison_refus", "")).startswith("remplacée par ")
+            if tres_proche(k.get("titre", ""), titre) and not remplacee:
                 pb.append(f"ressemble à {message}")
             elif avertissements is not None and assez_proche(k.get("titre", ""), titre):
                 avertissements.append(f"proche de {message}")
@@ -796,9 +800,12 @@ def controles(ctx, c, ignorer=None, avertissements=None):
         if not re.fullmatch(r"[\w-]{1,30}", str(t)):
             pb.append(f"étiquette invalide : {t!r} (lettres, chiffres, - et _ ; 30 caractères au plus)")
     if c.get("remplace"):
-        cibles = [k for k in autres if k["lieu"] == "memoire" and k.get("id") == c["remplace"]]
-        if not cibles:
-            pb.append(f"remplace : {c['remplace']} introuvable dans la mémoire")
+        cibles = [k for k in autres if k["lieu"] in ("memoire", "propose") and k.get("id") == c["remplace"]]
+        if c["remplace"] == c.get("id") or not cibles:
+            pb.append(f"remplace : {c['remplace']} introuvable dans la mémoire et dans les propositions en attente")
+        elif cibles[0]["lieu"] == "propose" and avertissements is not None:
+            avertissements.append(f"remplace la proposition en attente {c['remplace']} « {cibles[0].get('titre')} », "
+                                  "écartée si celle-ci est acceptée")
     return pb
 
 
@@ -1755,9 +1762,29 @@ def afficher_proposition(ctx, c, i, n):
     return remarques
 
 
+def chaine_remplacees(ctx, c):
+    """Propositions en attente que c remplace (directement ou en chaîne), et l'id publié au bout de la chaîne."""
+    attente = {k["id"]: k for k in connaissances(ctx, ("propose",)) if k.get("id") and k["chemin"] != c.get("chemin")}
+    remplacees, x = [], c.get("remplace")
+    while x in attente and attente[x] not in remplacees:
+        remplacees.append(attente[x])
+        x = attente[x].get("remplace")
+    return remplacees, x
+
+
+def remplacee_en_attente(ctx, c):
+    """Proposition en attente qui remplace c, ou None : c est alors relue avec elle."""
+    return next((k for k in connaissances(ctx, ("propose",)) if k.get("remplace") == c.get("id") and k["chemin"] != c["chemin"]), None)
+
+
 def accepter(ctx, c):
-    publier(ctx, c)
+    """Publie c ; les propositions en attente qu'elle remplace sont classées refusées. Rend leur nombre."""
+    remplacees, cible = chaine_remplacees(ctx, c)
+    publier(ctx, dict(c, remplace=cible))
     ctx.supprimer(ctx.rel(c["chemin"]))
+    for k in remplacees:
+        refuser(ctx, k, f"remplacée par {c['id']}")
+    return len(remplacees)
 
 
 def refuser(ctx, c, raison):
@@ -1867,16 +1894,20 @@ def cmd_memory_review(ctx, args):
     if args.categorie:
         props = [c for c in props if c.get("categorie") == args.categorie]
     par_id = {c["id"]: c for c in props}
-    acceptees = refusees = 0
+    acceptees = refusees = remplacees = 0
     if args.accepter or args.refuser:
         for i in args.accepter or []:
             if i not in par_id:
                 raise Erreur(f"Proposition introuvable : {i}")
-            accepter(ctx, par_id[i])
+            if not par_id[i]["chemin"].exists():
+                raise Erreur(f"{i} vient d'être écartée : une proposition acceptée la remplace")
+            remplacees += accepter(ctx, par_id[i])
             acceptees += 1
         for i in args.refuser or []:
             if i not in par_id:
                 raise Erreur(f"Proposition introuvable : {i}")
+            if not par_id[i]["chemin"].exists():
+                raise Erreur(f"{i} vient d'être écartée : une proposition acceptée la remplace")
             if not args.raison:
                 raise Erreur("--reason est obligatoire pour refuser : elle évite qu'un agent repropose la même chose.")
             refuser(ctx, par_id[i], args.raison)
@@ -1889,12 +1920,20 @@ def cmd_memory_review(ctx, args):
             raise Erreur("La relecture est humaine : lancer dans un terminal, ou --accept ID / --reject ID --reason \"…\".")
         print(f"{len(props)} proposition(s) en attente. Accepter = publier dans la mémoire du projet "
               f"({MEM}/<catégorie>/) ; refuser = classer dans .ai/inbox/rejected/ avec la raison.")
+        # une proposition remplacée par une plus récente passe après elle : acceptée, la récente l'écarte
+        ecartees = [c for c in props if remplacee_en_attente(ctx, c)]
+        if ecartees:
+            print(f"{len(ecartees)} d'entre elles remplacée(s) par une proposition plus récente : "
+                  "montrée(s) seulement si la plus récente n'est pas acceptée.")
+        props = [c for c in props if c not in ecartees] + ecartees
         tout = set()   # catégories en « tout accepter »
         for n, c in enumerate(props, 1):
+            if not c["chemin"].exists() or remplacee_en_attente(ctx, c):
+                continue   # écartée par une proposition acceptée, ou sa remplaçante est passée
             if c.get("categorie") in tout:
                 avert = []
                 if not controles(ctx, c, ignorer=c["chemin"], avertissements=avert) and not avert:
-                    accepter(ctx, c)
+                    remplacees += accepter(ctx, c)
                     acceptees += 1
                     continue
             remarques = afficher_proposition(ctx, c, n, len(props))
@@ -1915,7 +1954,7 @@ def cmd_memory_review(ctx, args):
                     print("  (les suivantes avec une remarque seront quand même montrées)")
                 rep = "a"
             if rep == "a":
-                accepter(ctx, c)
+                remplacees += accepter(ctx, c)
                 acceptees += 1
             elif rep == "r":
                 raison = ""
@@ -1923,11 +1962,13 @@ def cmd_memory_review(ctx, args):
                     raison = input("  Raison du refus : ").strip()
                 refuser(ctx, c, raison)
                 refusees += 1
+    ecartees = f", {remplacees} écartée(s) car remplacée(s)" if remplacees else ""
     if acceptees or refusees:
         ecrire_index(ctx, cfg)
         if not args.sans_commit:
-            commit_memoire(ctx, f"Mémoire : {acceptees} acceptée(s), {refusees} refusée(s)")
-    print(f"\n{acceptees} acceptée(s), {refusees} refusée(s), {len(props) - acceptees - refusees} en attente.")
+            commit_memoire(ctx, f"Mémoire : {acceptees} acceptée(s), {refusees} refusée(s){ecartees}")
+    attente = sum(1 for c in props if c["chemin"].exists()) if not ctx.essai else len(props) - acceptees - refusees
+    print(f"\n{acceptees} acceptée(s), {refusees} refusée(s){ecartees}, {attente} en attente.")
     return 0
 
 
@@ -2197,7 +2238,7 @@ def activite_session(transcript):
 FORMATS_HOOK = ("claude", "copilot", "gemini", "cursor", "codex")
 RAISON_RAPPEL = ("fichier(s) modifié(s) dans cette session, rien proposé à la mémoire. Si un fait durable a été "
                  "appris (procédure, piège, contrainte, décision), propose-le avec ai-env memory propose "
-                 "(voir AGENTS.md) ; sinon, réponds simplement que rien n'est à garder.")
+                 "(voir AGENTS.md), avec --replaces <id> s'il change une connaissance existante ; sinon, réponds simplement que rien n'est à garder.")
 
 
 def lire_entree_hook():
@@ -2897,7 +2938,7 @@ def main(argv=None):
     pr.add_argument("--source", metavar="SOURCE")
     pr.add_argument("--text", metavar="TEXT", dest="texte", help="corps ; « - » ou absent sans terminal : lu sur l'entrée standard")
     pr.add_argument("--files", metavar="FILES", dest="fichiers", help="fichiers concernés, séparés par des virgules")
-    pr.add_argument("--replaces", metavar="ID", dest="remplace", help="id de la connaissance que celle-ci rend périmée")
+    pr.add_argument("--replaces", metavar="ID", dest="remplace", help="id de la connaissance (publiée ou en attente) que celle-ci remplace")
     pr.add_argument("--tags", metavar="TAGS", help="étiquettes séparées par des virgules (ex. devis,ticket)")
     pr.add_argument("--agent", metavar="AGENT", help="nom de l'assistant (sinon deviné)")
     im = me.add_parser("import", parents=[commun], help="proposer chaque section d'un document Markdown existant")

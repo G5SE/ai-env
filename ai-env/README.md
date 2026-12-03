@@ -85,7 +85,7 @@ Cycle : `propose` → contrôles sans token → `inbox/proposed/` → `review` p
 
 Contrôles : catégorie, titre d'une ligne, **source obligatoire**, texte de 40 lignes au plus, secrets (jetons, clés, mots de passe, et motifs propres au projet : clé `secrets` de `config.yaml`), doublon d'un titre actif ou en attente, ressemblance avec un refus. Une forte ressemblance avec un refus bloque. Une ressemblance partielle avec un refus, ou un **doublon probable** (même texte sous un autre titre, ou mêmes fichiers cités et titre proche), impose une relecture humaine, même en `auto`.
 
-`replaces` passe l'ancienne connaissance en `superseded` ; `memory archive` en `archived`. Rien n'est supprimé : Git garde l'historique.
+`replaces` passe l'ancienne connaissance en `superseded` ; `memory archive` en `archived`. `replaces` peut aussi viser une proposition en attente : `review` ne montre que la plus récente, et l'accepter classe l'ancienne dans `inbox/rejected/` (« remplacée par … »), en suivant la chaîne s'il y en a plusieurs. Une proposition qui remplace une proposition en attente est toujours relue par un humain. La version remplacée peut garder le même titre. Rien n'est supprimé : Git garde l'historique.
 
 Une connaissance qui cite des fichiers (`files:`) est **à revoir** quand l'un d'eux disparaît ou change (commit) après sa date : `status` et `doctor` le signalent, `memory review --stale` permet de la confirmer (champ `verified:` mis à la date du jour), de la mettre à jour ou de l'archiver.
 

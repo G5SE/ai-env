@@ -4,6 +4,7 @@
 - **En fin de tâche**, si tu as appris un fait durable absent de la mémoire (procédure, piège rencontré et sa solution, contrainte de l'environnement), propose-le :
   `ai-env memory propose --category <architecture|decisions|operations|experiences> --title "…" --source "…" --text "…" [--tags a,b]`
   Un fait court par proposition, toujours avec sa source (fichier, commande, document, discussion). Reprendre les étiquettes existantes plutôt qu'en inventer. Ne pas reproposer ce qui existe ou a été refusé.
+- **Si un fait ou une décision change**, chercher l'ancienne version (`ai-env memory search`) et proposer la nouvelle avec `--replaces <id>` (connaissance publiée ou proposition en attente) : l'ancienne sera périmée ou écartée à l'acceptation. Ne jamais laisser deux versions contradictoires.
 - Ne jamais présenter une supposition comme un fait. Ne pas deviner un choix technique absent de la mémoire : poser la question.
 - Ne pas modifier `.ai/memory/` ni `.ai/inbox/` à la main : passer par `ai-env`. Selon la catégorie, une proposition est publiée après des contrôles automatiques ou relue par un humain (`ai-env memory review`).
 - Commandes du projet : `make test`, `make lint`, `make build` (voir le Makefile).
