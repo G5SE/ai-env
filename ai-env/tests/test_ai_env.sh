@@ -9,7 +9,7 @@ ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"   # la commande ai-env e
 # Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1; export USERPROFILE="$(cygpath -w "$HOME")" ;; *) WINDOWS= ;; esac
 chemin() { if [ -n "$WINDOWS" ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
-unset CLAUDECODE COPILOT_CLI GEMINI_CLI AI_ENV_AGENT
+unset CLAUDECODE COPILOT_CLI GEMINI_CLI AI_ENV_AGENT COPILOT_HOME CLAUDE_CONFIG_DIR
 ECHECS=0
 ok()  { echo "  ok   $1"; }
 ko()  { echo "  ÉCHEC $1"; ECHECS=$((ECHECS+1)); }
@@ -78,6 +78,7 @@ verifie "consignes Claude : instructions de résumé" 'grep -q "Compact instruct
 verifie "codex : rien à générer, il lit AGENTS.md" '[ -f "$P/.ai/agents/codex.md" ] && [ ! -e "$P/.cursor" ] && [ ! -e "$P/GEMINI.md" ]'
 verifie "index de la mémoire créé" 'grep -q "mémoire vide" "$P/.ai/memory/index.md"'
 verifie "Makefile : make test reconnu (pytest), Python du projet" 'grep -q "\$(PYTHON) -m pytest -q" "$P/Makefile" && grep -q "^PYTHON ?=" "$P/Makefile"'
+verifie "AGENTS.md : seules les cibles configurées du Makefile sont citées" 'grep -q "Commandes du projet : \`make test\` (voir le Makefile)" "$P/AGENTS.md" && ! grep -q "make lint" "$P/AGENTS.md"'
 verifie ".gitignore : local, réglages locaux, dossier du module" 'grep -qx ".ai/local/" "$P/.gitignore" && grep -qx ".claude/settings.local.json" "$P/.gitignore" && grep -qx ".tbin/" "$P/.gitignore"'
 verifie "modules enregistrés (versionné) et configurés (machine)" '[ -f "$P/.ai/integrations/t-binaire.json" ] && json "$P/.ai/local/etat.json" "assert \"t-binaire\" in d[\"configure\"]"'
 
@@ -331,5 +332,50 @@ verifie "doctor : ancienne configuration (uvx) signalée, avec la commande qui l
 s13 --yes module install serena > /dev/null
 verifie "module install serena : .mcp.json remis à jour" 'json "$P13/.mcp.json" "assert d[\"mcpServers\"][\"serena\"][\"command\"]==\"serena\""'
 verifie "Serena du catalogue : contexte claude-code, projet du dossier courant" 'grep -q "\"claude-code\"" "$ICI/catalog/serena.json" && grep -q "project-from-cwd" "$ICI/catalog/serena.json" && ! grep -q ide-assistant "$ICI/catalog/serena.json"'
+ctx_serena() { json "$P13/.mcp.json" "a=d[\"mcpServers\"][\"serena\"][\"args\"]; print(a[a.index(\"--context\")+1])"; }
+s13 init --yes --agents copilot > /dev/null
+verifie "Copilot CLI seul : Serena en contexte copilot-cli, mémoire toujours désactivée" '[ "$(ctx_serena)" = copilot-cli ] && json "$P13/.mcp.json" "assert \"no-memories\" in d[\"mcpServers\"][\"serena\"][\"args\"]"'
+s13 doctor > "$T/s7.txt"
+verifie "doctor : contexte cohérent avec les assistants, rien à signaler" '! grep -q "contexte « " "$T/s7.txt"'
+s13 init --yes --agents claude-code,copilot > /dev/null
+verifie "Claude Code revenu : contexte claude-code" '[ "$(ctx_serena)" = claude-code ]'
+s13 init --yes --agents copilot > /dev/null
+python3 -c 'import json, sys
+d = json.load(open(sys.argv[1])); a = d["mcpServers"]["serena"]["args"]; a[a.index("copilot-cli")] = "claude-code"
+json.dump(d, open(sys.argv[1], "w"))' "$P13/.mcp.json"
+s13 doctor > "$T/s8.txt"
+verifie "doctor : contexte claude-code alors que seul Copilot CLI est choisi, signalé" 'grep -q "contexte « claude-code » dans .mcp.json, « copilot-cli » attendu" "$T/s8.txt"'
+s13 init --yes --agents claude-code,copilot > /dev/null
+
+echo "doctor : serveurs MCP de la configuration utilisateur (HOME isolé)"
+python3 -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); d["detect"] = "true"
+json.dump(d, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)' "$ICI/catalog/codegraph.json" "$CATS/codegraph.json"
+s13 doctor > "$T/u0.txt"
+verifie "rien hors du projet : aucune alerte de ce côté" 'grep -q "aucun module du catalogue" "$T/u0.txt" && ! grep -q "MCP Claude Code\|MCP Copilot" "$T/u0.txt"'
+python3 -c 'import json, sys
+d = {"mcpServers": {"codegraph": {"command": "codegraph", "args": ["serve", "--mcp"], "env": {"JETON": "secret-ne-pas-afficher"}},
+                    "serena": {"command": "serena", "args": ["start-mcp-server"]}},
+     "projects": {sys.argv[2]: {"mcpServers": {"serena-local": {"command": "uvx", "args": ["--from", "git+https://github.com/oraios/serena", "serena", "start-mcp-server"]}}}}}
+json.dump(d, open(sys.argv[1], "w"))' "$HOME/.claude.json" "$(chemin "$P13")"
+mkdir -p "$HOME/.copilot"
+echo '{"mcpServers":{"graphe":{"type":"local","command":"codegraph.exe","args":["serve","--mcp"]},"serena":{"command":"serena","args":["start-mcp-server"]}}}' > "$HOME/.copilot/mcp-config.json"
+s13 doctor > "$T/u1.txt"; code=$?
+verifie "CodeGraph en portée utilisateur Claude Code à côté de Serena : signalé, avec la commande de retrait" '[ $code -eq 1 ] && grep -q "MCP Claude Code, portée utilisateur : codegraph (codegraph) incompatible avec serena" "$T/u1.txt" && grep -q "claude mcp remove codegraph -s user" "$T/u1.txt"'
+verifie "CodeGraph reconnu par sa commande dans la configuration de Copilot CLI" 'grep -q "MCP Copilot CLI, configuration utilisateur : graphe (codegraph) incompatible" "$T/u1.txt" && grep -q "copilot mcp remove graphe" "$T/u1.txt"'
+verifie "Serena locale (prioritaire sur .mcp.json) sans no-memories : signalée" 'grep -q "portée locale : serena-local lance Serena avec sa propre mémoire active" "$T/u1.txt" && grep -q "claude mcp remove serena-local -s local" "$T/u1.txt"'
+verifie "Serena utilisateur masquée par celle de .mcp.json : pas signalée" '! grep -q "portée utilisateur : serena lance\|configuration utilisateur : serena lance" "$T/u1.txt"'
+verifie "seuls les noms sont affichés, jamais la configuration" '! grep -q "secret-ne-pas-afficher" "$T/u1.txt"'
+COPILOT_HOME="$T/copilot-ailleurs" s13 doctor > "$T/u2.txt"
+verifie "COPILOT_HOME respecté" '! grep -q "graphe (codegraph)" "$T/u2.txt"'
+rm -f "$T/home/.claude.json" "$T/home/.copilot/mcp-config.json"
+
+echo "AGENTS.md : cibles du Makefile"
+verifie "Makefile sans cible configurée : pas de ligne « Commandes du projet »" '! grep -q "Commandes du projet" "$P13/AGENTS.md"'
+python3 -c 'import sys
+f = sys.argv[1]; t = open(f).read()
+open(f, "w").write(t.replace("lint:\n\t@echo \"make lint : non configuré pour ce projet\" && exit 1", "lint:\n\truff check ."))' "$P13/Makefile"
+s13 context generate > /dev/null
+verifie "lint configuré à la main : cité après context generate, test non configuré absent" 'grep -q "Commandes du projet : \`make lint\` (voir le Makefile)" "$P13/AGENTS.md" && ! grep -q "make test" "$P13/AGENTS.md"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

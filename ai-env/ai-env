@@ -611,7 +611,7 @@ def module_interne(o):
     """Fiche du catalogue (noms anglais, ou anciens noms français) → noms internes."""
     o = vers_interne(o, MODULE_EN)
     if isinstance(o.get("mcp"), dict):
-        m = vers_interne(o["mcp"], {"nom": "name", "portee": "scope"})
+        m = vers_interne(o["mcp"], {"nom": "name", "portee": "scope", "config_copilot": "copilot_config"})
         m["portee"] = {"project": "projet"}.get(m.get("portee", "projet"), m.get("portee", "projet"))
         o["mcp"] = m
     if isinstance(o.get("plugin"), dict):
@@ -780,9 +780,15 @@ def controles(ctx, c, ignorer=None, avertissements=None):
             pb.append(f"secret probable dans {champ} ({s}) : rien n'est écrit")
             break
     autres = [k for k in connaissances(ctx) if k.get("chemin") != ignorer]
+    # versions que c remplace, directement ou en chaîne (C remplace B qui remplace A) : elles peuvent porter le même titre
+    par_id = {k["id"]: k for k in autres if k["lieu"] != "refuse" and k.get("id")}
+    chaine, x = set(), c.get("remplace")
+    while x in par_id and x not in chaine and x != c.get("id"):
+        chaine.add(x)
+        x = par_id[x].get("remplace")
     for k in autres:
-        if c.get("remplace") and k["lieu"] != "refuse" and k.get("id") == c["remplace"]:
-            continue   # la version remplacée peut porter le même titre
+        if k["lieu"] != "refuse" and k.get("id") in chaine:
+            continue
         if k["lieu"] == "refuse" and titre:
             message = f"{k.get('id')} déjà refusée ({k.get('raison_refus', 'sans raison')}) : {ctx.rel(k['chemin'])}"
             # écartée parce qu'une version plus récente l'a remplacée : son titre peut revenir, avec relecture
@@ -1110,8 +1116,35 @@ def consignes_modules(ctx, cfg):
     return lignes
 
 
+CIBLES_MAKE = ("test", "lint", "build", "coverage", "format", "check", "run")
+
+
+def cibles_make(texte):
+    """Cibles usuelles du Makefile vraiment configurées : une recette ou des dépendances, et pas le message
+    « non configuré » posé par ai-env."""
+    res = []
+    for cible in CIBLES_MAKE:
+        m = re.search(rf"^{cible}[ \t]*:(?!=)([^\n]*)\n((?:\t[^\n]*\n?|[ \t]*#[^\n]*\n?)*)", texte, re.M)
+        if not m:
+            continue
+        deps = m.group(1).split("#")[0].split(";")[0].strip()
+        recette = [l.strip() for l in m.group(2).splitlines() if l.startswith("\t") and l.strip()]
+        if ";" in m.group(1):
+            recette.append(m.group(1).split(";", 1)[1].strip())
+        if (deps or any(recette)) and not any("non configuré" in l for l in recette):
+            res.append(cible)
+    return res
+
+
+def ligne_commandes(ctx):
+    cibles = cibles_make(ctx.lire("Makefile")) if ctx.chemin("Makefile").exists() else []
+    if not cibles:
+        return ""
+    return f"- Commandes du projet : {', '.join(f'`make {c}`' for c in cibles)} (voir le Makefile).\n"
+
+
 def ecrire_bloc_agents(ctx, cfg):
-    texte = modele("AGENTS.md").strip()
+    texte = modele("AGENTS.md").replace("{commandes}", ligne_commandes(ctx)).strip()
     modules = consignes_modules(ctx, cfg)
     if modules:
         texte += "\n\n### Outils installés par ai-env\n" + "\n".join(modules)
@@ -1341,9 +1374,18 @@ def agents_mcp(outil, agents):
     return [a for a in (agents or ["claude-code"]) if a in lecteurs]
 
 
+def config_mcp_module(outil, agents):
+    """Configuration du serveur MCP : celle propre à Copilot CLI (« copilot_config » du catalogue, par exemple le contexte
+    copilot-cli de Serena) quand Copilot CLI est le seul assistant choisi à lire .mcp.json, sinon celle de Claude Code."""
+    m = outil["mcp"]
+    if m.get("config_copilot") and agents_mcp(outil, agents) == ["copilot"]:
+        return m["config_copilot"]
+    return m["config"]
+
+
 def installer_mcp(ctx, outil, valeurs, claude=True, agents=None):
     m = outil["mcp"]
-    config = remplacer(m["config"], valeurs)
+    config = remplacer(config_mcp_module(outil, agents), valeurs)
     if m.get("portee", "projet") == "projet":
         # .mcp.json versionné : partagé avec l'équipe ; Claude Code l'approuve par settings.json,
         # Copilot CLI le charge après la confiance accordée au dossier (premier lancement)
@@ -2849,7 +2891,12 @@ def fichier_projet(ctx, motifs, profondeur=2):
     return None
 
 
-def verifier_serena(ctx, config_mcp):
+def contexte_serena(config):
+    a = [str(x) for x in (config or {}).get("args") or []]
+    return a[a.index("--context") + 1] if "--context" in a[:-1] else None
+
+
+def verifier_serena(ctx, config_mcp, agents=None):
     """Alertes propres à Serena : ancienne configuration (uvx, mémoire de Serena active), langages de .serena/project.yml
     face aux fichiers du projet (Angular n'est pas détecté par Serena), PowerShell 7 pour C# sous Windows."""
     alertes = []
@@ -2857,6 +2904,12 @@ def verifier_serena(ctx, config_mcp):
     if config_mcp and ("uvx" in args or "no-memories" not in args):
         alertes.append("Serena : configuration ancienne dans .mcp.json (lancement par uvx ou mémoire de Serena active) : "
                        "ai-env module install serena")
+    elif config_mcp and "serena" in ctx.catalogue:
+        attendu = contexte_serena(config_mcp_module(ctx.catalogue["serena"], agents))
+        actuel = contexte_serena(config_mcp)
+        if attendu and actuel and attendu != actuel:
+            alertes.append(f"Serena : contexte « {actuel} » dans .mcp.json, « {attendu} » attendu pour les assistants choisis : "
+                           "ai-env module install serena")
     angular = fichier_projet(ctx, ("angular.json",))
     dotnet = fichier_projet(ctx, ("*.sln", "*.slnx", "*.csproj"))
     attendus = [(nom, f"projet {quoi} ({ctx.rel(f)})") for nom, quoi, f in
@@ -2878,6 +2931,76 @@ def verifier_serena(ctx, config_mcp):
     if dotnet and plateforme() == "windows" and not shutil.which("pwsh"):
         alertes.append("Serena : C# sous Windows demande PowerShell 7 (pwsh) : winget install Microsoft.PowerShell")
     return alertes
+
+
+def lire_json_hors_projet(f):
+    try:
+        d = json.loads(Path(f).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def serveurs_mcp_utilisateur(ctx, agents):
+    """Serveurs MCP déclarés hors du projet, lus sans rien modifier : (où, nom, config, prioritaire, commande de retrait).
+    « prioritaire » : la déclaration l'emporte sur celle de .mcp.json du même nom (portée locale de Claude Code) ;
+    les portées utilisateur de Claude Code et de Copilot CLI passent après .mcp.json."""
+    res = []
+    if "claude-code" in agents:
+        candidats = ([Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"] if os.environ.get("CLAUDE_CONFIG_DIR") else []) \
+                    + [Path.home() / ".claude.json"]
+        d = next((lire_json_hors_projet(f) for f in candidats if f.is_file()), {})
+        for nom, conf in (d.get("mcpServers") or {}).items():
+            res.append(("Claude Code, portée utilisateur", nom, conf, False, f"claude mcp remove {nom} -s user"))
+        projets = d.get("projects") or {}
+        cles = {str(ctx.dossier), ctx.dossier.as_posix(), str(ctx.dossier.resolve()), ctx.dossier.resolve().as_posix()}
+        for cle in cles & set(projets):
+            for nom, conf in ((projets[cle] or {}).get("mcpServers") or {}).items():
+                res.append(("Claude Code, portée locale", nom, conf, True, f"claude mcp remove {nom} -s local"))
+    if "copilot" in agents:
+        base = Path(os.environ["COPILOT_HOME"]) if os.environ.get("COPILOT_HOME") else Path.home() / ".copilot"
+        for nom, conf in (lire_json_hors_projet(base / "mcp-config.json").get("mcpServers") or {}).items():
+            res.append(("Copilot CLI, configuration utilisateur", nom, conf, False, f"copilot mcp remove {nom}"))
+    return [r for r in res if isinstance(r[2], dict)]
+
+
+def module_du_serveur(ctx, nom, conf):
+    """Module du catalogue qui correspond à un serveur MCP : même nom, ou son nom dans la commande ou les arguments
+    (« uvx --from git+https://github.com/oraios/serena serena … »)."""
+    mots = set()
+    for v in [conf.get("command")] + list(conf.get("args") or []) + [conf.get("url")]:
+        for m in re.split(r"[\\/@:+ ]", str(v or "").lower()):
+            mots.add(re.sub(r"\.(exe|cmd|bat|git)$", "", m))
+    for oid, o in ctx.catalogue.items():
+        n = (o.get("mcp") or {}).get("nom")
+        if n and (n == nom or n in mots):
+            return oid
+    return None
+
+
+def verifier_mcp_utilisateur(ctx, agents, installes, mcp_projet):
+    """Serveurs MCP hors du projet qui gênent les modules du projet : module incompatible encore déclaré
+    (CodeGraph à côté de Serena), Serena dont la mémoire est active. Seuls les noms sont affichés (secrets possibles)."""
+    alertes, vus = [], []
+    serveurs = [(ou, nom, conf, prio, cmd, module_du_serveur(ctx, nom, conf))
+                for ou, nom, conf, prio, cmd in serveurs_mcp_utilisateur(ctx, agents)]
+    hors_projet = {oid for *_, oid in serveurs if oid}
+    for ou, nom, conf, prio, cmd, oid in serveurs:
+        if not oid:
+            continue
+        vus.append(f"{nom} ({ou})")
+        for autre in ctx.catalogue[oid].get("conflits", []):
+            if autre in installes or autre in hors_projet:
+                alertes.append(f"MCP {ou} : {nom} ({oid}) incompatible avec {autre}, choisi dans ce projet ou déclaré ailleurs : "
+                               f"le retirer avec « {cmd} »")
+                break
+        args = " ".join([str(conf.get("command", ""))] + [str(a) for a in conf.get("args") or []])
+        masque = nom in mcp_projet and not prio   # .mcp.json l'emporte sur la portée utilisateur
+        if oid == "serena" and "no-memories" not in args and not masque:
+            suite = (f"le retirer avec « {cmd} » (celui de .mcp.json suffit)" if "serena" in installes
+                     else f"y ajouter --add-mode no-memories, ou le retirer avec « {cmd} » et lancer ai-env module install serena")
+            alertes.append(f"MCP {ou} : {nom} lance Serena avec sa propre mémoire active (sans --add-mode no-memories) : {suite}")
+    return vus, alertes
 
 
 def cmd_doctor(ctx, args):
@@ -2918,9 +3041,16 @@ def cmd_doctor(ctx, args):
                 alertes.append(f"{oid} et {autre} font le même travail : n'en garder qu'un")
     print("  " + ("conflit détecté (voir alertes)" if vus else "aucun"))
 
+    print("\nServeurs MCP hors du projet (configuration utilisateur des assistants)")
+    connus, probs = verifier_mcp_utilisateur(ctx, cfg["agents"] or ["claude-code"], installes, mcp)
+    alertes.extend(probs)
+    print("  " + (", ".join(connus) if connus else "aucun module du catalogue"))
+    if connus:
+        print("  " + ("à revoir (voir alertes)" if probs else "compatibles avec ce projet"))
+
     if "serena" in installes or "serena" in mcp:
         print("\nSerena")
-        probs = verifier_serena(ctx, mcp.get("serena"))
+        probs = verifier_serena(ctx, mcp.get("serena"), cfg["agents"])
         alertes.extend(probs)
         print("  " + ("à revoir (voir alertes)" if probs else "configuration et langages cohérents"))
 
