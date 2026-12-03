@@ -2949,26 +2949,46 @@ def lire_json_hors_projet(f):
     return d if isinstance(d, dict) else {}
 
 
+def dossier_copilot():
+    return Path(os.environ["COPILOT_HOME"]) if os.environ.get("COPILOT_HOME") else Path.home() / ".copilot"
+
+
+def dossier_accepte_copilot(ctx):
+    """Le projet est-il dans « trustedFolders » de ~/.copilot/config.json (dossier accepté durablement, lui ou un
+    dossier parent) ? None si le fichier est absent ou illisible. Copilot CLI ne charge .mcp.json qu'une fois le dossier
+    accepté ; « Yes » sans « remember » ne vaut que pour la session et n'est pas enregistré."""
+    f = dossier_copilot() / "config.json"
+    if not f.is_file():
+        return None
+    d = lire_json_hors_projet(f)
+    norme = lambda x: os.path.normcase(os.path.abspath(os.path.expanduser(str(x)))).rstrip("\\/")
+    ici = norme(ctx.dossier)
+    for e in d.get("trustedFolders") or []:
+        e = norme(e)
+        if ici == e or ici.startswith(e + os.sep):
+            return True
+    return False
+
+
 def serveurs_mcp_utilisateur(ctx, agents):
-    """Serveurs MCP déclarés hors du projet, lus sans rien modifier : (où, nom, config, prioritaire, commande de retrait).
-    « prioritaire » : la déclaration l'emporte sur celle de .mcp.json du même nom (portée locale de Claude Code) ;
-    les portées utilisateur de Claude Code et de Copilot CLI passent après .mcp.json."""
+    """Serveurs MCP déclarés hors du projet, lus sans rien modifier : (où, nom, config, portée, commande de retrait).
+    Portée « local » (Claude Code) : l'emporte sur .mcp.json ; « user-claude » : passe après .mcp.json, qu'ai-env approuve ;
+    « user-copilot » : passe après .mcp.json seulement si le dossier est accepté par Copilot CLI."""
     res = []
     if "claude-code" in agents:
         candidats = ([Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"] if os.environ.get("CLAUDE_CONFIG_DIR") else []) \
                     + [Path.home() / ".claude.json"]
         d = next((lire_json_hors_projet(f) for f in candidats if f.is_file()), {})
         for nom, conf in (d.get("mcpServers") or {}).items():
-            res.append(("Claude Code, portée utilisateur", nom, conf, False, f"claude mcp remove {nom} -s user"))
+            res.append(("Claude Code, portée utilisateur", nom, conf, "user-claude", f"claude mcp remove {nom} -s user"))
         projets = d.get("projects") or {}
         cles = {str(ctx.dossier), ctx.dossier.as_posix(), str(ctx.dossier.resolve()), ctx.dossier.resolve().as_posix()}
         for cle in cles & set(projets):
             for nom, conf in ((projets[cle] or {}).get("mcpServers") or {}).items():
-                res.append(("Claude Code, portée locale", nom, conf, True, f"claude mcp remove {nom} -s local"))
+                res.append(("Claude Code, portée locale", nom, conf, "local", f"claude mcp remove {nom} -s local"))
     if "copilot" in agents:
-        base = Path(os.environ["COPILOT_HOME"]) if os.environ.get("COPILOT_HOME") else Path.home() / ".copilot"
-        for nom, conf in (lire_json_hors_projet(base / "mcp-config.json").get("mcpServers") or {}).items():
-            res.append(("Copilot CLI, configuration utilisateur", nom, conf, False, f"copilot mcp remove {nom}"))
+        for nom, conf in (lire_json_hors_projet(dossier_copilot() / "mcp-config.json").get("mcpServers") or {}).items():
+            res.append(("Copilot CLI, configuration utilisateur", nom, conf, "user-copilot", f"copilot mcp remove {nom}"))
     return [r for r in res if isinstance(r[2], dict)]
 
 
@@ -2988,27 +3008,47 @@ def module_du_serveur(ctx, nom, conf):
 
 def verifier_mcp_utilisateur(ctx, agents, installes, mcp_projet):
     """Serveurs MCP hors du projet qui gênent les modules du projet : module incompatible encore déclaré
-    (CodeGraph à côté de Serena), Serena dont la mémoire est active. Seuls les noms sont affichés (secrets possibles)."""
-    alertes, vus = [], []
-    serveurs = [(ou, nom, conf, prio, cmd, module_du_serveur(ctx, nom, conf))
-                for ou, nom, conf, prio, cmd in serveurs_mcp_utilisateur(ctx, agents)]
+    (CodeGraph à côté de Serena), Serena dont la mémoire est active, serveur du même nom que celui de .mcp.json chargé
+    à sa place par Copilot CLI tant que le dossier n'est pas accepté. Seuls les noms sont affichés (secrets possibles).
+    Rend (serveurs reconnus, alertes, remarques)."""
+    alertes, vus, remarques = [], [], []
+    serveurs = [(ou, nom, conf, portee, cmd, module_du_serveur(ctx, nom, conf))
+                for ou, nom, conf, portee, cmd in serveurs_mcp_utilisateur(ctx, agents)]
+    accepte = dossier_accepte_copilot(ctx) if "copilot" in agents else None
+    if "copilot" in agents and mcp_projet and not accepte:
+        remarques.append("Copilot CLI : ce dossier n'est pas accepté durablement (trustedFolders de ~/.copilot/config.json) ; "
+                         "il ne charge .mcp.json qu'après acceptation au lancement")
     hors_projet = {oid for *_, oid in serveurs if oid}
-    for ou, nom, conf, prio, cmd, oid in serveurs:
-        if not oid:
-            continue
-        vus.append(f"{nom} ({ou})")
-        for autre in ctx.catalogue[oid].get("conflits", []):
-            if autre in installes or autre in hors_projet:
-                alertes.append(f"MCP {ou} : {nom} ({oid}) incompatible avec {autre}, choisi dans ce projet ou déclaré ailleurs : "
-                               f"le retirer avec « {cmd} »")
-                break
+    paires = set()
+    for ou, nom, conf, portee, cmd, oid in serveurs:
+        if oid:
+            vus.append(f"{nom} ({ou})")
+        # même nom que .mcp.json : qui est chargé ?
+        cache = nom in mcp_projet and (portee == "user-claude" or (portee == "user-copilot" and accepte))
+        risque = nom in mcp_projet and portee == "user-copilot" and not accepte
+        pourquoi = (" ; Copilot CLI le charge à la place de celui de .mcp.json tant que le dossier n'est pas accepté"
+                    if risque else "")
         args = " ".join([str(conf.get("command", ""))] + [str(a) for a in conf.get("args") or []])
-        masque = nom in mcp_projet and not prio   # .mcp.json l'emporte sur la portée utilisateur
-        if oid == "serena" and "no-memories" not in args and not masque:
+        if oid == "serena" and "no-memories" not in args and not cache:
             suite = (f"le retirer avec « {cmd} » (celui de .mcp.json suffit)" if "serena" in installes
                      else f"y ajouter --add-mode no-memories, ou le retirer avec « {cmd} » et lancer ai-env module install serena")
-            alertes.append(f"MCP {ou} : {nom} lance Serena avec sa propre mémoire active (sans --add-mode no-memories) : {suite}")
-    return vus, alertes
+            alertes.append(f"MCP {ou} : {nom} lance Serena avec sa propre mémoire active (sans --add-mode no-memories){pourquoi} : {suite}")
+        elif risque:
+            alertes.append(f"MCP {ou} : {nom} porte le même nom qu'un serveur de .mcp.json{pourquoi} : accepter le dossier "
+                           f"au lancement (« Yes, and remember this folder ») ou retirer ce serveur avec « {cmd} »")
+        if not oid or oid in installes:
+            continue   # le module choisi par le projet n'est pas en cause : c'est l'autre qui est signalé
+        for autre in ctx.catalogue[oid].get("conflits", []):
+            if autre in installes:
+                alertes.append(f"MCP {ou} : {nom} ({oid}) incompatible avec {autre}, choisi dans ce projet : "
+                               f"le retirer avec « {cmd} »")
+                break
+            if autre in hors_projet and frozenset((oid, autre)) not in paires:
+                paires.add(frozenset((oid, autre)))
+                alertes.append(f"MCP {ou} : {nom} ({oid}) incompatible avec {autre}, déclaré lui aussi hors du projet : "
+                               f"n'en garder qu'un (« {cmd} » retire celui-ci)")
+                break
+    return vus, alertes, remarques
 
 
 def cmd_doctor(ctx, args):
@@ -3050,9 +3090,11 @@ def cmd_doctor(ctx, args):
     print("  " + ("conflit détecté (voir alertes)" if vus else "aucun"))
 
     print("\nServeurs MCP hors du projet (configuration utilisateur des assistants)")
-    connus, probs = verifier_mcp_utilisateur(ctx, cfg["agents"] or ["claude-code"], installes, mcp)
+    connus, probs, remarques = verifier_mcp_utilisateur(ctx, cfg["agents"] or ["claude-code"], installes, mcp)
     alertes.extend(probs)
     print("  " + (", ".join(connus) if connus else "aucun module du catalogue"))
+    for r in remarques:
+        print(f"  i {r}")
     if connus:
         print("  " + ("à revoir (voir alertes)" if probs else "compatibles avec ce projet"))
 

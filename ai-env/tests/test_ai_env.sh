@@ -361,16 +361,27 @@ d = {"mcpServers": {"codegraph": {"command": "codegraph", "args": ["serve", "--m
      "projects": {sys.argv[2]: {"mcpServers": {"serena-local": {"command": "uvx", "args": ["--from", "git+https://github.com/oraios/serena", "serena", "start-mcp-server"]}}}}}
 json.dump(d, open(sys.argv[1], "w"))' "$HOME/.claude.json" "$(chemin "$P13")"
 mkdir -p "$HOME/.copilot"
-echo '{"mcpServers":{"graphe":{"type":"local","command":"codegraph.exe","args":["serve","--mcp"]},"serena":{"command":"serena","args":["start-mcp-server"]}}}' > "$HOME/.copilot/mcp-config.json"
+echo '{"mcpServers":{"graphe":{"type":"local","command":"codegraph.exe","args":["serve","--mcp"]},"serena":{"command":"serena","args":["start-mcp-server","--context","ide-assistant"]}}}' > "$HOME/.copilot/mcp-config.json"
 s13 doctor > "$T/u1.txt"; code=$?
 verifie "CodeGraph en portée utilisateur Claude Code à côté de Serena : signalé, avec la commande de retrait" '[ $code -eq 1 ] && grep -q "MCP Claude Code, portée utilisateur : codegraph (codegraph) incompatible avec serena" "$T/u1.txt" && grep -q "claude mcp remove codegraph -s user" "$T/u1.txt"'
 verifie "CodeGraph reconnu par sa commande dans la configuration de Copilot CLI" 'grep -q "MCP Copilot CLI, configuration utilisateur : graphe (codegraph) incompatible" "$T/u1.txt" && grep -q "copilot mcp remove graphe" "$T/u1.txt"'
 verifie "Serena locale (prioritaire sur .mcp.json) sans no-memories : signalée" 'grep -q "portée locale : serena-local lance Serena avec sa propre mémoire active" "$T/u1.txt" && grep -q "claude mcp remove serena-local -s local" "$T/u1.txt"'
-verifie "Serena utilisateur masquée par celle de .mcp.json : pas signalée" '! grep -q "portée utilisateur : serena lance\|configuration utilisateur : serena lance" "$T/u1.txt"'
+verifie "Claude Code : Serena utilisateur masquée par celle de .mcp.json (approuvée), pas signalée" '! grep -q "portée utilisateur : serena lance" "$T/u1.txt"'
+verifie "Copilot CLI, dossier non accepté : sa Serena utilisateur est chargée, mémoire active signalée avec la raison" 'grep -q "configuration utilisateur : serena lance Serena avec sa propre mémoire active.*le charge à la place de celui de .mcp.json tant que le dossier n.est pas accepté" "$T/u1.txt" && grep -q "i Copilot CLI : ce dossier n.est pas accepté durablement" "$T/u1.txt"'
+verifie "Serena choisie par le projet : pas d'alerte « incompatible » pour elle, seulement pour CodeGraph" '! grep -q "serena (serena) incompatible" "$T/u1.txt"'
 verifie "seuls les noms sont affichés, jamais la configuration" '! grep -q "secret-ne-pas-afficher" "$T/u1.txt"'
+python3 -c 'import json, sys; json.dump({"trustedFolders": [sys.argv[2]]}, open(sys.argv[1], "w"))' "$HOME/.copilot/config.json" "$(chemin "$T")"
+s13 doctor > "$T/u3.txt"
+verifie "dossier accepté (parent dans trustedFolders) : .mcp.json l'emporte, Serena utilisateur de Copilot pas signalée" '! grep -q "configuration utilisateur : serena lance" "$T/u3.txt" && ! grep -q "pas accepté durablement" "$T/u3.txt" && grep -q "graphe (codegraph) incompatible" "$T/u3.txt"'
+echo '{"trustedFolders":[]}' > "$HOME/.copilot/config.json"
+echo '{"mcpServers":{"serena":{"command":"serena","args":["start-mcp-server","--add-mode","no-memories"]}}}' > "$HOME/.copilot/mcp-config.json"
+s13 doctor > "$T/u4.txt"
+verifie "même nom que .mcp.json, dossier non accepté : risque signalé même sans problème de mémoire" 'grep -q "configuration utilisateur : serena porte le même nom qu.un serveur de .mcp.json" "$T/u4.txt" && grep -q "Yes, and remember this folder" "$T/u4.txt"'
+echo '{"mcpServers":{"graphe":{"command":"codegraph","args":["serve","--mcp"]}}}' > "$HOME/.copilot/mcp-config.json"
+rm -f "$HOME/.copilot/config.json"
 COPILOT_HOME="$T/copilot-ailleurs" s13 doctor > "$T/u2.txt"
 verifie "COPILOT_HOME respecté" '! grep -q "graphe (codegraph)" "$T/u2.txt"'
-rm -f "$T/home/.claude.json" "$T/home/.copilot/mcp-config.json"
+rm -f "$T/home/.claude.json" "$T/home/.copilot/mcp-config.json" "$T/home/.copilot/config.json"
 
 echo "AGENTS.md : cibles du Makefile"
 verifie "Makefile sans cible configurée : pas de ligne « Commandes du projet »" '! grep -q "Commandes du projet" "$P13/AGENTS.md"'
