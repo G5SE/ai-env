@@ -370,9 +370,9 @@ verifie "Claude Code : Serena utilisateur masquée par celle de .mcp.json (appro
 verifie "Copilot CLI, dossier non accepté : sa Serena utilisateur est chargée, mémoire active signalée avec la raison" 'grep -q "configuration utilisateur : serena lance Serena avec sa propre mémoire active.*le charge à la place de celui de .mcp.json tant que le dossier n.est pas accepté" "$T/u1.txt" && grep -q "i Copilot CLI : ce dossier n.est pas accepté durablement" "$T/u1.txt"'
 verifie "Serena choisie par le projet : pas d'alerte « incompatible » pour elle, seulement pour CodeGraph" '! grep -q "serena (serena) incompatible" "$T/u1.txt"'
 verifie "seuls les noms sont affichés, jamais la configuration" '! grep -q "secret-ne-pas-afficher" "$T/u1.txt"'
-python3 -c 'import json, sys; json.dump({"trustedFolders": [sys.argv[2]]}, open(sys.argv[1], "w"))' "$HOME/.copilot/config.json" "$(chemin "$T")"
+python3 -c 'import json, sys; f = open(sys.argv[1], "w"); f.write("// User settings belong in settings.json.\n// This file is managed automatically.\n"); json.dump({"trustedFolders": [sys.argv[2]]}, f)' "$HOME/.copilot/config.json" "$(chemin "$T")"
 s13 doctor > "$T/u3.txt"
-verifie "dossier accepté (parent dans trustedFolders) : .mcp.json l'emporte, Serena utilisateur de Copilot pas signalée" '! grep -q "configuration utilisateur : serena lance" "$T/u3.txt" && ! grep -q "pas accepté durablement" "$T/u3.txt" && grep -q "graphe (codegraph) incompatible" "$T/u3.txt"'
+verifie "dossier accepté (parent dans trustedFolders, config.json ouvert par des commentaires //) : .mcp.json l'emporte, Serena utilisateur de Copilot pas signalée" '! grep -q "configuration utilisateur : serena lance" "$T/u3.txt" && ! grep -q "pas accepté durablement" "$T/u3.txt" && grep -q "graphe (codegraph) incompatible" "$T/u3.txt"'
 echo '{"trustedFolders":[]}' > "$HOME/.copilot/config.json"
 echo '{"mcpServers":{"serena":{"command":"serena","args":["start-mcp-server","--add-mode","no-memories"]}}}' > "$HOME/.copilot/mcp-config.json"
 s13 doctor > "$T/u4.txt"

@@ -2942,8 +2942,10 @@ def verifier_serena(ctx, config_mcp, agents=None):
 
 
 def lire_json_hors_projet(f):
+    """Copilot CLI ouvre ~/.copilot/config.json par des lignes de commentaire « // … » : elles sont ignorées."""
     try:
-        d = json.loads(Path(f).read_text(encoding="utf-8"))
+        texte = Path(f).read_text(encoding="utf-8-sig")
+        d = json.loads("\n".join(l for l in texte.splitlines() if not l.lstrip().startswith("//")))
     except (OSError, ValueError):
         return {}
     return d if isinstance(d, dict) else {}
@@ -2961,7 +2963,8 @@ def dossier_accepte_copilot(ctx):
     if not f.is_file():
         return None
     d = lire_json_hors_projet(f)
-    norme = lambda x: os.path.normcase(os.path.abspath(os.path.expanduser(str(x)))).rstrip("\\/")
+    # realpath : noms courts Windows (CGARCI~1), liens et jonctions ramenés au même chemin que ctx.dossier
+    norme = lambda x: os.path.normcase(os.path.realpath(os.path.expanduser(str(x)))).rstrip("\\/")
     ici = norme(ctx.dossier)
     for e in d.get("trustedFolders") or []:
         e = norme(e)
