@@ -105,7 +105,7 @@ agent ── ai-env memory propose ──► contrôles (0 token) ──► inbo
 2. **Contrôles mécaniques**, sans token : champs obligatoires, source non vide, texte de 40 lignes au plus, titre en doublon, ressemblance avec un refus, secrets (motifs de jetons, mots de passe, clés). Un échec est expliqué et rien n'est écrit. (choix 0.1) Une forte ressemblance avec un refus bloque ; une ressemblance partielle laisse passer mais impose la relecture humaine, même en validation `auto`.
 3. **Relecture** par l'humain avec `ai-env memory review` : chaque proposition est affichée, une touche pour accepter, refuser (raison demandée) ou passer.
 4. **Validation automatique** par catégorie si `config.yaml` le permet : après les contrôles, la connaissance va directement dans `memory/`. Elle reste visible dans le diff Git.
-5. **Maintenance** : `remplace` passe l'ancienne en `perime` ; `ai-env memory archive <id>` passe en `archive`. Rien n'est supprimé : Git garde l'historique.
+5. **Maintenance** : `remplace` passe l'ancienne en `perime` (ou, si elle est encore en attente, la classe refusée « remplacée par … » quand la nouvelle est acceptée) ; `ai-env memory archive <id>` passe en `archive`. Rien n'est supprimé : Git garde l'historique.
 
 Il n'y a pas d'étape `verified/` : elle aurait demandé un appel au modèle ou une deuxième relecture.
 

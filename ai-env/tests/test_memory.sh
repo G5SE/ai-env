@@ -405,4 +405,36 @@ verifie "import relancé : sections déjà importées écartées" 'grep -q "0 pr
 ae memory import docs/absent.md > "$T/i3.txt" 2>&1; code=$?
 verifie "fichier absent : erreur claire" '[ $code -ne 0 ] && grep -q "introuvable" "$T/i3.txt"'
 
+echo
+echo "remplacer une proposition en attente (décision qui change avant la relecture)"
+PR="$T/projet-remplace"; mkdir -p "$PR"; git -C "$PR" init -q -b main
+python3 "$AE" --dir "$PR" --catalog "$CAT" init --yes --agents claude-code > /dev/null
+git -C "$PR" add -A && git -C "$PR" commit -qm init
+ar() { python3 "$AE" --dir "$PR" --catalog "$CAT" "$@" < /dev/null; }
+idp() { basename "$(grep -l "^title: $1\$" "$PR"/.ai/inbox/proposed/*.md "$PR"/.ai/memory/*/*.md 2>/dev/null | head -1)" | cut -d- -f1-2; }
+verifie "AGENTS.md : consigne --replaces quand une décision change" 'grep -q -- "--replaces <id>" "$PR/AGENTS.md"'
+ar memory propose --category decisions --title "Base de données" --source "réunion 1" --text "MySQL." > /dev/null
+A="$(idp "Base de données")"
+ar memory propose --category decisions --title "Base de données" --source "réunion 2" --text "MariaDB." --replaces "$A" > "$T/rp1.txt"; code=$?
+B="$(ls "$PR"/.ai/inbox/proposed/ | grep -v "^$A-" | cut -d- -f1-2)"
+verifie "même titre accepté quand il remplace, avec avertissement" '[ $code -eq 0 ] && [ -n "$B" ] && grep -q "remplace la proposition en attente $A" "$T/rp1.txt"'
+ar memory propose --category decisions --title "SGBD retenu : PostgreSQL" --source "réunion 3" --text "PostgreSQL 16." --replaces "$B" > /dev/null
+C="$(idp "SGBD retenu : PostgreSQL")"
+ar memory propose --category operations --title "Sauvegarde MySQL" --source "réunion 1" --text "mysqldump chaque nuit." --replaces "$A" > "$T/rp2.txt"
+verifie "remplacer une proposition en attente : relecture humaine même en auto" 'grep -q "relecture humaine obligatoire" "$T/rp2.txt" && ! ls "$PR"/.ai/memory/operations/ | grep -q sauvegarde'
+O="$(idp "Sauvegarde MySQL")"; ar memory review --reject "$O" --reason "essai" > /dev/null
+ar memory propose --category decisions --title "Autre" --source "x" --text "y" --replaces dec-999 > "$T/rp3.txt"; code=$?
+verifie "cible inconnue : refus clair" '[ $code -eq 1 ] && grep -q "dans les propositions en attente" "$T/rp3.txt"'
+pty "r,trop tôt,a" python3 "$AE" --dir "$PR" --catalog "$CAT" memory review > "$T/rp4.txt"
+verifie_unix "relecture : la plus récente d'abord, l'ancienne cachée tant que sa remplaçante attend" 'grep -q "2 d.entre elles remplacée" "$T/rp4.txt" && [ "$(grep -c "^Proposition " "$T/rp4.txt")" = 2 ] && grep -q "$C" "$T/rp4.txt" && ! grep -q "MySQL\." "$T/rp4.txt"'
+verifie_unix "remplaçante refusée : la précédente revient, acceptée elle écarte la plus ancienne" 'grep -q "1 acceptée(s), 1 refusée(s), 1 écartée(s) car remplacée(s), 0 en attente" "$T/rp4.txt" && grep -qx "rejection_reason: remplacée par $B" "$PR"/.ai/inbox/rejected/$A-*.md && grep -q "MariaDB" "$PR"/.ai/memory/decisions/$B-*.md && ! grep -q "^replaces:" "$PR"/.ai/memory/decisions/$B-*.md'
+ar memory propose --category decisions --title "Base de données" --source "réunion 4" --text "PostgreSQL 17." --replaces "$B" > "$T/rp6.txt"; code=$?
+D="$(ls "$PR"/.ai/inbox/proposed/ | cut -d- -f1-2)"
+verifie "même titre qu'une version écartée car remplacée : accepté, avec relecture" '[ $code -eq 0 ] && [ -n "$D" ] && grep -q "proche de $A déjà refusée" "$T/rp6.txt"'
+ar memory propose --category decisions --title "Base de données (version finale)" --source "réunion 5" --text "PostgreSQL 17, réplication." --replaces "$D" > /dev/null
+E="$(idp "Base de données (version finale)")"
+ar memory review --accept "$E" > "$T/rp5.txt"; code=$?
+verifie "--accept en chaîne : l'intermédiaire écarté, la publiée périmée, replaces pointe sur la publiée" '[ $code -eq 0 ] && grep -q "1 écartée(s) car remplacée(s), 0 en attente" "$T/rp5.txt" && grep -qx "replaces: $B" "$PR"/.ai/memory/decisions/$E-*.md && grep -qx "status: superseded" "$PR"/.ai/memory/decisions/$B-*.md && [ -f "$(ls "$PR"/.ai/inbox/rejected/$D-*.md)" ]'
+verifie "index : seule la version finale" 'grep -q "version finale" "$PR/.ai/memory/index.md" && ! grep -q "$B " "$PR/.ai/memory/index.md"'
+
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
