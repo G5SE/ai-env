@@ -5,7 +5,13 @@ ICI="$(cd "$(dirname "$0")/.." && pwd)"
 AE="$ICI/ai-env"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
-ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)   # ln -s copie le fichier sous Git Bash : lanceurs qui appellent le vrai script (sh et cmd)
+    printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$AE" > "$T/bin/ai-env"; chmod +x "$T/bin/ai-env"
+    printf '@python "%s" %%*\r\n' "$(cygpath -w "$AE")" > "$T/bin/ai-env.cmd" ;;
+  *) ln -s "$AE" "$T/bin/ai-env" ;;
+esac
+export PATH="$T/bin:$PATH"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@exemple.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@exemple.invalid
 # Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1; export USERPROFILE="$(cygpath -w "$HOME")" ;; *) WINDOWS= ;; esac

@@ -5,7 +5,13 @@ ICI="$(cd "$(dirname "$0")/.." && pwd)"
 AE="$ICI/ai-env"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
-ln -s "$AE" "$T/bin/ai-env"; export PATH="$T/bin:$PATH"   # la commande ai-env est connue, comme après init
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)   # ln -s copie le fichier sous Git Bash : lanceurs qui appellent le vrai script (sh et cmd)
+    printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$AE" > "$T/bin/ai-env"; chmod +x "$T/bin/ai-env"
+    printf '@python "%s" %%*\r\n' "$(cygpath -w "$AE")" > "$T/bin/ai-env.cmd" ;;
+  *) ln -s "$AE" "$T/bin/ai-env" ;;
+esac
+export PATH="$T/bin:$PATH"   # la commande ai-env est connue, comme après init
 # Sous Windows (Git Bash) : Python lit USERPROFILE et non HOME, et ne comprend pas les chemins /tmp/… de MSYS
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1; export USERPROFILE="$(cygpath -w "$HOME")" ;; *) WINDOWS= ;; esac
 chemin() { if [ -n "$WINDOWS" ]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
@@ -419,5 +425,10 @@ verifie "essai : création annoncée, rien d'écrit" 'grep -q "créer .serena/pr
 python3 "$AE" --dir "$P15" --catalog "$CATS" init --yes --profile minimal --agents claude-code < /dev/null > /dev/null
 python3 "$AE" --dir "$P15" --catalog "$CATS" --yes module install serena < /dev/null > "$T/sp4.txt"
 verifie "commande serena introuvable : commande à lancer plus tard, pas d'échec" 'grep -q "créer .serena/project.yml plus tard avec « serena project create --language python »" "$T/sp4.txt" && [ ! -e "$P15/.serena" ]'
+echo "Fins de ligne"
+P16="$T/projet16"; mkdir -p "$P16"; printf '# Projet\r\nRègle maison.\r\n' > "$P16/AGENTS.md"
+python3 "$AE" --dir "$P16" --catalog "$CATS" init --yes --profile minimal --agents claude-code < /dev/null > /dev/null
+verifie "fichier existant en CRLF : gardé en CRLF, bloc ai-env compris" '[ "$(grep -c $'"'"'\r$'"'"' "$P16/AGENTS.md")" = "$(wc -l < "$P16/AGENTS.md")" ] && grep -q "ai-env:debut" "$P16/AGENTS.md"'
+verifie "fichiers créés par ai-env : fins de ligne LF, sur toutes les machines" '! grep -q $'"'"'\r'"'"' "$P16/.ai/config.yaml" "$P16/CLAUDE.md" "$P16/.claude/settings.json" "$P16/.ai/memory/index.md"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

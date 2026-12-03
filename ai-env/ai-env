@@ -343,6 +343,19 @@ def dossier_local_bin():
     return Path.home() / ".local" / "bin"
 
 
+def ecrire_texte(p, contenu):
+    """Fins de ligne LF, comme sous Linux, pour que les fichiers soient les mêmes quelle que soit la machine ; un fichier
+    existant en CRLF (édité sous Windows) le reste, pour ne pas changer toutes ses lignes."""
+    fin = "\n"
+    try:
+        if b"\r\n" in Path(p).read_bytes():
+            fin = "\r\n"
+    except OSError:
+        pass
+    with open(p, "w", encoding="utf-8", newline=fin) as f:
+        f.write(contenu)
+
+
 def env_etendu():
     """Les installeurs (rtk, CodeGraph) posent leur programme dans ~/.local/bin, souvent absent du PATH."""
     env = dict(os.environ)
@@ -496,7 +509,7 @@ class Contexte:
             self.action(decrire)
         if not self.essai:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(contenu, encoding="utf-8")
+            ecrire_texte(p, contenu)
         return True
 
     def supprimer(self, rel):
@@ -1085,7 +1098,7 @@ def migrer_noms(ctx):
         if ANCIENS_CHAMPS.search(entete) or re.search(r"^status: (actif|perime|archive)\s*$", entete, re.M):
             n += 1
             if not ctx.essai:
-                c["chemin"].write_text(texte_connaissance({k: v for k, v in c.items() if k not in ("lieu", "chemin")}), encoding="utf-8")
+                ecrire_texte(c["chemin"], texte_connaissance({k: v for k, v in c.items() if k not in ("lieu", "chemin")}))
     if n:
         ctx.action(f"mémoire : {n} connaissance(s) passée(s) aux noms anglais")
     for f in sorted(ctx.chemin(INTEG).glob("*.json")) if ctx.chemin(INTEG).is_dir() else []:
