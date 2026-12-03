@@ -437,4 +437,26 @@ ar memory review --accept "$E" > "$T/rp5.txt"; code=$?
 verifie "--accept en chaîne : l'intermédiaire écarté, la publiée périmée, replaces pointe sur la publiée" '[ $code -eq 0 ] && grep -q "1 écartée(s) car remplacée(s), 0 en attente" "$T/rp5.txt" && grep -qx "replaces: $B" "$PR"/.ai/memory/decisions/$E-*.md && grep -qx "status: superseded" "$PR"/.ai/memory/decisions/$B-*.md && [ -f "$(ls "$PR"/.ai/inbox/rejected/$D-*.md)" ]'
 verifie "index : seule la version finale" 'grep -q "version finale" "$PR/.ai/memory/index.md" && ! grep -q "$B " "$PR/.ai/memory/index.md"'
 
+echo
+echo "relecture : accepter comme nouvelle version d'une connaissance publiée (remplacement non déclaré)"
+PN="$T/projet-nouvelle"; mkdir -p "$PN"; git -C "$PN" init -q -b main
+python3 "$AE" --dir "$PN" --catalog "$CAT" init --yes --agents claude-code > /dev/null
+git -C "$PN" add -A && git -C "$PN" commit -qm init
+an() { python3 "$AE" --dir "$PN" --catalog "$CAT" "$@" < /dev/null; }
+an memory propose --category decisions --title "Journaux centralisés" --source "réunion" --text "Syslog vers le serveur central." > /dev/null
+an memory propose --category decisions --title "Serveur web Apache" --source "réunion" --text "Le serveur web est Apache 2.4." --files conf/web.conf > /dev/null
+an memory review --accept dec-001 --accept dec-002 > /dev/null
+an memory propose --category decisions --title "Passage du serveur web à Nginx" --source "réunion 2" --text "Le serveur web est Nginx." --files conf/web.conf > /dev/null
+pty "n,dec-999,,n,1" python3 "$AE" --dir "$PN" --catalog "$CAT" memory review > "$T/n1.txt"
+verifie_unix "option proposée, la plus proche en premier, identifiant inconnu redemandé, Entrée revient au menu" 'grep -q "Accepter comme nouvelle version" "$T/n1.txt" && grep -A1 "les plus proches d.abord" "$T/n1.txt" | grep -q "1  dec-002" && grep -q "dec-999 : introuvable" "$T/n1.txt" && [ "$(grep -c "Que faire ?" "$T/n1.txt")" = 2 ]'
+verifie_unix "nouvelle version publiée avec replaces, l'ancienne périmée et hors de l'index" 'grep -qx "replaces: dec-002" "$PN"/.ai/memory/decisions/dec-003-*.md && grep -qx "status: superseded" "$PN"/.ai/memory/decisions/dec-002-*.md && ! grep -q "dec-002" "$PN/.ai/memory/index.md"'
+an memory propose --category decisions --title "Journaux conservés un an" --source "audit" --text "Rétention d'un an." > /dev/null
+an memory propose --category decisions --title "Sauvegardes chiffrées" --source "audit" --text "Chiffrement des sauvegardes." > /dev/null
+an memory review --accept dec-004 --accept dec-005 --replaces dec-001 > "$T/n2.txt" 2>&1; code=$?
+verifie "--replaces avec deux --accept : refus clair" '[ $code -ne 0 ] && grep -q "une seule proposition" "$T/n2.txt"'
+an memory review --accept dec-004 --replaces dec-002 > "$T/n3.txt" 2>&1; code=$?
+verifie "--replaces vers une connaissance déjà périmée : refus" '[ $code -ne 0 ] && grep -q "dec-002 : introuvable" "$T/n3.txt" && [ -f "$(ls "$PN"/.ai/inbox/proposed/dec-004-*.md)" ]'
+an memory review --accept dec-004 --replaces dec-001 > "$T/n4.txt"; code=$?
+verifie "--accept --replaces : sans terminal, même effet" '[ $code -eq 0 ] && grep -qx "replaces: dec-001" "$PN"/.ai/memory/decisions/dec-004-*.md && grep -qx "status: superseded" "$PN"/.ai/memory/decisions/dec-001-*.md'
+
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

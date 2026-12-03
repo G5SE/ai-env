@@ -1805,6 +1805,38 @@ def remplacee_en_attente(ctx, c):
     return next((k for k in connaissances(ctx, ("propose",)) if k.get("remplace") == c.get("id") and k["chemin"] != c["chemin"]), None)
 
 
+def actives_memoire(ctx):
+    return {k["id"]: k for k in connaissances(ctx, ("memoire",)) if k.get("id") and k.get("statut", "actif") == "actif"}
+
+
+def candidats_remplacement(ctx, c, n=5):
+    """Connaissances publiées de la même catégorie, les plus proches de c d'abord (titre, texte, fichiers cités)."""
+    def score(k):
+        communs = set(k.get("fichiers") or []) & set(c.get("fichiers") or [])
+        return (ressemblance(k.get("titre", ""), c.get("titre", ""))[0]
+                + ressemblance(k.get("corps", ""), c.get("corps", ""))[0] + 0.5 * bool(communs), str(k.get("date", "")))
+    meme = [k for k in actives_memoire(ctx).values() if k.get("categorie") == c.get("categorie")]
+    return sorted(meme, key=score, reverse=True)[:n]
+
+
+def choisir_remplacee(ctx, c):
+    """Demande quelle connaissance publiée c remplace : numéro de la liste ou identifiant ; None pour revenir au menu."""
+    cands, actives = candidats_remplacement(ctx, c), actives_memoire(ctx)
+    if cands:
+        print(f"\n  Connaissances publiées ({c.get('categorie')}), les plus proches d'abord :")
+        for i, k in enumerate(cands, 1):
+            print(f"    {i}  {k['id']}  {k.get('titre')}  ({k.get('date', '?')})")
+    while True:
+        rep = input("  Numéro ou identifiant de celle qu'elle remplace (Entrée : revenir au menu) : ").strip()
+        if not rep:
+            return None
+        if rep.isdigit() and 1 <= int(rep) <= len(cands):
+            return cands[int(rep) - 1]["id"]
+        if rep.lower() in actives:
+            return rep.lower()
+        print(f"  {rep} : introuvable parmi les connaissances publiées actives (voir ai-env memory search).")
+
+
 def accepter(ctx, c):
     """Publie c ; les propositions en attente qu'elle remplace sont classées refusées. Rend leur nombre."""
     remplacees, cible = chaine_remplacees(ctx, c)
@@ -1923,13 +1955,22 @@ def cmd_memory_review(ctx, args):
         props = [c for c in props if c.get("categorie") == args.categorie]
     par_id = {c["id"]: c for c in props}
     acceptees = refusees = remplacees = 0
+    if args.remplace and len(args.accepter or []) != 1:
+        raise Erreur("--replaces s'emploie avec une seule proposition : --accept ID --replaces ANCIEN")
     if args.accepter or args.refuser:
         for i in args.accepter or []:
             if i not in par_id:
                 raise Erreur(f"Proposition introuvable : {i}")
             if not par_id[i]["chemin"].exists():
                 raise Erreur(f"{i} vient d'être écartée : une proposition acceptée la remplace")
-            remplacees += accepter(ctx, par_id[i])
+            c = par_id[i]
+            if args.remplace:
+                if c.get("remplace"):
+                    raise Erreur(f"{i} remplace déjà {c['remplace']}")
+                if args.remplace not in actives_memoire(ctx):
+                    raise Erreur(f"{args.remplace} : introuvable parmi les connaissances publiées actives")
+                c = dict(c, remplace=args.remplace)
+            remplacees += accepter(ctx, c)
             acceptees += 1
         for i in args.refuser or []:
             if i not in par_id:
@@ -1970,10 +2011,20 @@ def cmd_memory_review(ctx, args):
             if suivantes:
                 options.append(("t", f"Accepter celle-ci et les {suivantes} suivante(s) "
                                      f"de la même catégorie ({c.get('categorie')})"))
-            rep = choisir(options + [
-                           ("r", "Refuser celle-ci (une raison sera demandée)"),
-                           ("p", "Passer : la laisser en attente"),
-                           ("q", "Quitter")])
+            if not c.get("remplace") and any(k.get("categorie") == c.get("categorie") for k in actives_memoire(ctx).values()):
+                options.append(("n", "Accepter comme nouvelle version d'une connaissance publiée (l'ancienne devient périmée)"))
+            options += [("r", "Refuser celle-ci (une raison sera demandée)"),
+                        ("p", "Passer : la laisser en attente"),
+                        ("q", "Quitter")]
+            while True:
+                rep = choisir(options)
+                if rep != "n":
+                    break
+                cible = choisir_remplacee(ctx, c)
+                if cible:
+                    c = dict(c, remplace=cible)
+                    rep = "a"
+                    break
             if rep == "q":
                 break
             if rep == "t":
@@ -2980,6 +3031,8 @@ def main(argv=None):
     rv.add_argument("--accept", dest="accepter", action="append", metavar="ID")
     rv.add_argument("--reject", dest="refuser", action="append", metavar="ID")
     rv.add_argument("--reason", metavar="REASON", dest="raison")
+    rv.add_argument("--replaces", metavar="ID", dest="remplace",
+                    help="avec une seule --accept : la proposition remplace cette connaissance publiée (périmée)")
     rv.add_argument("--no-commit", dest="sans_commit", action="store_true")
     rv.add_argument("--category", dest="categorie", choices=list(CATEGORIES), help="relire seulement cette catégorie")
     rv.add_argument("--stale", dest="a_revoir", action="store_true", help="connaissances dont les fichiers cités ont changé")
