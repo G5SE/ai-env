@@ -33,10 +33,10 @@ jobs:
           python3 --version
       - name: test_ai_env.sh
         if: always()
-        run: bash ai-env/tests/test_ai_env.sh
+        run: ./.github/lancer-test.sh ai-env/tests/test_ai_env.sh
       - name: test_memory.sh
         if: always()
-        run: bash ai-env/tests/test_memory.sh
+        run: ./.github/lancer-test.sh ai-env/tests/test_memory.sh
       - name: test_hooks.sh
         if: always()
-        run: bash ai-env/tests/test_hooks.sh
+        run: ./.github/lancer-test.sh ai-env/tests/test_hooks.sh

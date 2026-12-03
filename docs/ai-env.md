@@ -212,6 +212,11 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 - **Commandes du projet** dans `AGENTS.md` : seulement les cibles configurées du `Makefile` (section 7).
 - **Serena, deuxième essai** (documentation de Serena et de uv, décembre 2026) : la clé de `.serena/project.yml` est `language_servers:` depuis Serena 1.7 (`languages:`, migrée automatiquement par Serena, est encore lue si elle est seule). Serena cherche `@angular/core` dans `node_modules` à la racine du projet, ou dans un dossier au-dessus (monorepo) : un `frontend/node_modules` ne suffit pas, `doctor` le dit et propose un `package.json` racine avec les workspaces npm quand il n'y en a pas. Sous Windows, l'installation lance `uv tool install` avec `UV_SYSTEM_CERTS=true` (nom actuel, uv 0.11 et après) et `UV_NATIVE_TLS=true` (nom ancien, déprécié) : uv utilise le magasin de certificats de Windows, nécessaire derrière un proxy qui inspecte le TLS. Les variables plutôt que l'option `--native-tls`, dépréciée (avertissement dans uv 0.13), ou `--system-certs`, inconnue d'un uv antérieur à 0.11.
 
+## 9 octies. CI et projet Serena (2026-12-03)
+
+- **CI** : `.github/workflows/tests.yml` lance les trois suites sous Linux et sous Windows (Git Bash, `python3.exe` copié de `python.exe`) à chaque push et pull request. Les vérifications marquées « Unix » (pseudo-terminal) restent ignorées sous Windows.
+- **`.serena/project.yml`** : à l'installation de Serena, s'il n'existe pas, `serena project create --language …` le crée avec les langages trouvés (`python` : `pyproject.toml`, `setup.py`, `requirements.txt` ou `*.py` ; `csharp` : `.sln`, `.slnx`, `.csproj` ; `angular` : `angular.json`, jusqu'à deux dossiers de profondeur). Jamais écrit à la main : la documentation de Serena ne dit pas qu'un fichier partiel est complété, et la commande refuse d'écraser un fichier existant. Rien n'est fait si aucun langage n'est reconnu (Serena les détecte alors lui-même) ou si la commande `serena` est introuvable (la commande est affichée).
+
 ## 10. Plus tard (hors 0.1)
 
 - Hook de début de session (Claude Code d'abord). Le hook de fin de session est fait (0.1, après l'essai) : `ai-env hook stop`, réglage `rappel_memoire` (bloquer par défaut, message, non).
