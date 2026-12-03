@@ -9,7 +9,8 @@ Les tâches de l'utilisateur sont courtes (2 h au plus) : le système de lots et
 - Le gestionnaire devient **ai-env** (`ai-env/`, spécification `docs/ai-env.md`) : multi-agent (AGENTS.md commun), mémoire commune dans `.ai/` versionnée par Git, quatre catégories (architecture, décisions, opérations, expériences), cycle simplifié (proposition, relecture humaine ou validation automatique par catégorie, refus gardés avec leur raison), aucun appel au modèle.
 - La mémoire est écrite par nous plutôt que reprise d'agent-memory (licence Apache 2.0, mais arborescence imposée) ou d'agentmem (licence non commerciale) : audit du 2026-11-23.
 - `docs/architecture.md` est remplacé par `.ai/memory/architecture/`.
-- Suite : essai sur un vrai projet (BIND9) avec deux assistants ; puis serveur MCP de la mémoire, hook de début de session (celui de fin de session est fait).
+- Suite : essai sur un vrai projet (BIND9) avec deux assistants ; puis hook de début de session (celui de fin de session est fait). Le serveur MCP de la mémoire est écarté (2026-12-03, voir `docs/idees-ecartees.md`).
+- 2026-12-03 : assistants utilisés, Claude Code et Copilot CLI. Codex, Cursor et Gemini CLI sont gelés : support existant gardé, rien de nouveau. Prochaine étape : essai réel de Copilot CLI (hooks, protection de la mémoire sous PowerShell, serveurs MCP).
 
 ## Décision du 2026-11-22 : deux projets, un dépôt
 

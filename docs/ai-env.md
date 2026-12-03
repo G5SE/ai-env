@@ -205,10 +205,9 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 
 ## 10. Plus tard (hors 0.1)
 
-- Serveur MCP pour la mémoire (lecture et proposition depuis l'agent sans ligne de commande).
 - Hook de début de session (Claude Code d'abord). Le hook de fin de session est fait (0.1, après l'essai) : `ai-env hook stop`, réglage `rappel_memoire` (bloquer par défaut, message, non).
 - Recherche avancée ; contrôle des contradictions non déclarées (aujourd'hui : relecture humaine, avec les connaissances proches proposées).
-- Serveurs MCP pour Codex, Cursor et Gemini CLI, seulement si le besoin apparaît (Copilot CLI : fait le 2026-12-03, il lit `.mcp.json`). Pour Copilot CLI, pré-approuver les outils MCP (aujourd'hui : accord demandé à la première utilisation de chaque outil ; ses autorisations enregistrées sont dans la configuration utilisateur).
+- Codex, Cursor et Gemini CLI : gelés le 2026-12-03 (support existant gardé, rien de nouveau, dont les serveurs MCP) ; Copilot CLI lit déjà `.mcp.json`. Écartés : serveur MCP de la mémoire (voir `docs/idees-ecartees.md`). Pour Copilot CLI, pré-approuver les outils MCP (aujourd'hui : accord demandé à la première utilisation de chaque outil ; ses autorisations enregistrées sont dans la configuration utilisateur).
 - Windows et macOS testés ; installation par paquet.
 
 ## 11. Étapes
