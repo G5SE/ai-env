@@ -2819,6 +2819,67 @@ def derniere_modif_git(ctx, rel):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def langages_serena(texte):
+    """Valeurs de « languages: » dans .serena/project.yml : liste entre crochets, ou lignes « - x » / « - name: x »."""
+    m = re.search(r"^languages:[ \t]*(.*)$", texte, re.M)
+    if not m:
+        return None
+    reste = m.group(1).split("#")[0].strip()
+    if reste.startswith("["):
+        valeurs = reste.strip("[]").split(",")
+    else:
+        valeurs = []
+        for l in texte[m.end():].split("\n")[1:]:   # lignes qui suivent « languages: »
+            if not l.strip() or l.lstrip().startswith("#"):
+                continue
+            v = re.match(r"\s*-\s*(?:name:\s*)?(.*)", l)
+            if not v:
+                break
+            valeurs.append(v.group(1))
+    return [v.split("#")[0].strip().strip("'\"") for v in valeurs if v.split("#")[0].strip()]
+
+
+def fichier_projet(ctx, motifs, profondeur=2):
+    """Premier fichier qui correspond à l'un des motifs, à la racine ou jusqu'à « profondeur » dossiers plus bas."""
+    for n in range(profondeur + 1):
+        for motif in motifs:
+            for f in sorted(ctx.dossier.glob("/".join(["*"] * n + [motif]))):
+                if not any(p in ("node_modules", ".git", "bin", "obj", ".venv") for p in f.relative_to(ctx.dossier).parts):
+                    return f
+    return None
+
+
+def verifier_serena(ctx, config_mcp):
+    """Alertes propres à Serena : ancienne configuration (uvx, mémoire de Serena active), langages de .serena/project.yml
+    face aux fichiers du projet (Angular n'est pas détecté par Serena), PowerShell 7 pour C# sous Windows."""
+    alertes = []
+    args = " ".join([str((config_mcp or {}).get("command", ""))] + [str(a) for a in (config_mcp or {}).get("args", [])])
+    if config_mcp and ("uvx" in args or "no-memories" not in args):
+        alertes.append("Serena : configuration ancienne dans .mcp.json (lancement par uvx ou mémoire de Serena active) : "
+                       "ai-env module install serena")
+    angular = fichier_projet(ctx, ("angular.json",))
+    dotnet = fichier_projet(ctx, ("*.sln", "*.slnx", "*.csproj"))
+    attendus = [(nom, f"projet {quoi} ({ctx.rel(f)})") for nom, quoi, f in
+                (("angular", "Angular", angular), ("csharp", ".NET", dotnet)) if f]
+    if attendus and not ctx.chemin(".serena/project.yml").exists():
+        alertes.append("Serena : .serena/project.yml absent ; le créer avec « serena project create » "
+                       "(il détecte les langages, sauf Angular, à ajouter à la main)")
+    elif attendus:
+        langues = langages_serena(ctx.lire(".serena/project.yml")) or []
+        for nom, quoi in attendus:
+            if not any(l == nom or l.startswith(nom + "_") for l in langues):
+                alertes.append(f"Serena : {quoi}, mais « {nom} » absent de languages: dans .serena/project.yml")
+        if "angular" in langues and any(l in ("typescript", "html") for l in langues):
+            alertes.append("Serena : avec « angular », retirer « typescript » et « html » de languages: "
+                           "(le serveur Angular les couvre, d'après la documentation de Serena)")
+    if angular and not (angular.parent / "node_modules" / "@angular" / "core").exists():
+        alertes.append(f"Serena : le serveur Angular a besoin de « npm install » dans {ctx.rel(angular.parent) if angular.parent != ctx.dossier else 'le projet'} "
+                       "(@angular/core introuvable)")
+    if dotnet and plateforme() == "windows" and not shutil.which("pwsh"):
+        alertes.append("Serena : C# sous Windows demande PowerShell 7 (pwsh) : winget install Microsoft.PowerShell")
+    return alertes
+
+
 def cmd_doctor(ctx, args):
     alertes, infos = [], []
     print(f"Bilan de {ctx.dossier}\n")
@@ -2856,6 +2917,12 @@ def cmd_doctor(ctx, args):
                 vus.add((oid, autre))
                 alertes.append(f"{oid} et {autre} font le même travail : n'en garder qu'un")
     print("  " + ("conflit détecté (voir alertes)" if vus else "aucun"))
+
+    if "serena" in installes or "serena" in mcp:
+        print("\nSerena")
+        probs = verifier_serena(ctx, mcp.get("serena"))
+        alertes.extend(probs)
+        print("  " + ("à revoir (voir alertes)" if probs else "configuration et langages cohérents"))
 
     print("\nAssistants")
     for aid in cfg["agents"]:
