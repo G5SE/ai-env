@@ -103,7 +103,7 @@ agent ── ai-env memory propose ──► contrôles (0 token) ──► inbo
 
 1. **Proposer** : l'agent lance `ai-env memory propose`. Avant, il vérifie par `memory search` qu'elle n'existe ni dans la mémoire ni dans les refus. (choix 0.1) Déposer un fichier à la main n'est pas prévu : les contrôles ne seraient pas faits.
 2. **Contrôles mécaniques**, sans token : champs obligatoires, source non vide, texte de 40 lignes au plus, titre en doublon, ressemblance avec un refus, secrets (motifs de jetons, mots de passe, clés). Un échec est expliqué et rien n'est écrit. (choix 0.1) Une forte ressemblance avec un refus bloque ; une ressemblance partielle laisse passer mais impose la relecture humaine, même en validation `auto`.
-3. **Relecture** par l'humain avec `ai-env memory review` : chaque proposition est affichée, une touche pour accepter, refuser (raison demandée) ou passer.
+3. **Relecture** par l'humain avec `ai-env memory review` : chaque proposition est affichée, une touche pour accepter, accepter comme nouvelle version d'une connaissance publiée (quand l'assistant n'a pas indiqué `replaces`), refuser (raison demandée) ou passer.
 4. **Validation automatique** par catégorie si `config.yaml` le permet : après les contrôles, la connaissance va directement dans `memory/`. Elle reste visible dans le diff Git.
 5. **Maintenance** : `remplace` passe l'ancienne en `perime` (ou, si elle est encore en attente, la classe refusée « remplacée par … » quand la nouvelle est acceptée) ; `ai-env memory archive <id>` passe en `archive`. Rien n'est supprimé : Git garde l'historique.
 
@@ -132,7 +132,9 @@ Pour rester sans dépendance, ai-env lit un **sous-ensemble de YAML** : clés si
 - `AGENTS.md` reçoit un bloc balisé `<!-- ai-env:debut -->` … `<!-- ai-env:fin -->` ; le reste du fichier appartient à l'utilisateur. Contenu du bloc (une quinzaine de lignes) :
   - lire `.ai/memory/index.md` en début de tâche, puis seulement les fichiers utiles ;
   - ne pas présenter une supposition comme un fait ; proposer une connaissance avec sa source ;
-  - commandes du projet (`make test`…), secrets interdits, et pas de choix technique deviné.
+  - commandes du projet (`make test`…), secrets interdits, et pas de choix technique deviné ;
+  - si un fait ou une décision change : proposer la nouvelle version avec `--replaces <id>` (2026-12-03) ;
+  - « Outils installés par ai-env » : une ligne d'usage par module installé qui en a une (champ `instructions` du catalogue : CodeGraph, Serena, Context7 ; rien pour rtk, dont le hook suffit). Un serveur MCP n'étant enregistré que pour Claude Code, sa ligne n'apparaît qu'avec Claude Code, marquée « (Claude Code) » si d'autres assistants sont choisis (2026-12-03).
 - `CLAUDE.md` contient `@AGENTS.md` (ajouté s'il manque).
 - `CLAUDE.md` importe aussi `.ai/memory/index.md` (chargé à chaque session) et `.ai/agents/claude-code.md`, qui contient les consignes de résumé (« Compact instructions »).
 - (choix 0.1) `.ai/agents/<assistant>.md` : consignes propres à un assistant, en Markdown, cité seulement s'il a du contenu. Où chaque assistant lit ses instructions est connu d'ai-env : Codex lit `AGENTS.md` ; `ai-env context generate` écrit `.cursor/rules/ai-env.mdc`, `.github/copilot-instructions.md` et `GEMINI.md`, courts et renvoyant à `AGENTS.md`.
@@ -192,11 +194,19 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 
 Étiquettes : champ `tags:` facultatif, `memory propose --tags a,b`, `memory search --tag a` ; minuscules, sans espace ; affichées dans l'index.
 
+## 9 sexies. Décisions qui changent, consignes des modules, protection (2026-12-03)
+
+- **Remplacer une décision** : `memory propose --replaces` vise une connaissance publiée ou une proposition en attente. Dans le second cas, `review` ne montre que la plus récente ; l'accepter écarte les précédentes (`inbox/rejected/`, raison « remplacée par … », en suivant la chaîne) ; la refuser fait revenir la précédente. Une telle proposition est toujours relue, même en validation `auto`. La nouvelle version peut garder le titre de l'ancienne ; une version écartée ne bloque pas un titre proche (avertissement seulement).
+- **Remplacement non déclaré** : dans `review`, « Accepter comme nouvelle version d'une connaissance publiée » liste les 5 plus proches de la même catégorie (titre, texte, fichiers cités) ; numéro ou identifiant. Sans terminal : `review --accept ID --replaces ANCIEN`.
+- **Consignes des modules** dans `AGENTS.md` (section 7). Serena : `--context claude-code --project-from-cwd`, d'après sa documentation de décembre 2026 (`ide-assistant` et `--project .` n'y figurent plus).
+- **Protection de la mémoire** : commandes PowerShell et cmd (Copilot CLI sous Windows), chemins avec antislash, outils de lecture (`grep copy .ai/memory/…` n'est plus pris pour une écriture), guillemets, tubes (`gci .ai\memory | ri`, `… | xargs rm`), alias en `.exe`.
+
 ## 10. Plus tard (hors 0.1)
 
 - Serveur MCP pour la mémoire (lecture et proposition depuis l'agent sans ligne de commande).
 - Hook de début de session (Claude Code d'abord). Le hook de fin de session est fait (0.1, après l'essai) : `ai-env hook stop`, réglage `rappel_memoire` (bloquer par défaut, message, non).
-- Recherche avancée ; contrôle des contradictions.
+- Recherche avancée ; contrôle des contradictions non déclarées (aujourd'hui : relecture humaine, avec les connaissances proches proposées).
+- Serveurs MCP des modules enregistrés pour Copilot CLI (assistant utilisé avec Claude Code) ; les autres assistants seulement si le besoin apparaît.
 - Windows et macOS testés ; installation par paquet.
 
 ## 11. Étapes

@@ -86,6 +86,8 @@ ai-env installe aussi un hook Git `pre-commit` dans `.git/hooks/` et, selon les 
    - **mise en attente** pour `architecture` et `decisions`, jusqu'à votre relecture.
 4. Vous relisez avec `ai-env memory review`, puis vous partagez avec `ai-env sync`.
 
+**Quand une décision change**, l'assistant propose la nouvelle version avec `--replaces <id>` : à l'acceptation, l'ancienne devient « périmée » (si elle était publiée) ou est écartée (si elle attendait encore votre relecture ; `review` ne vous montre alors que la plus récente). S'il a oublié `--replaces`, choisissez dans `review` « Accepter comme nouvelle version d'une connaissance publiée » : ai-env propose les connaissances les plus proches.
+
 Vous pouvez aussi ajouter une connaissance vous-même :
 
 ```bash
@@ -94,7 +96,7 @@ ai-env memory propose --category decisions \
   --source "réunion du 2026-11-23" \
   --text "Les zones de test et de recette ont un TTL de 300 secondes."
 
-ai-env memory review          # accepter, refuser (avec la raison) ou passer
+ai-env memory review          # accepter, accepter comme nouvelle version, refuser (avec la raison) ou passer
 ai-env memory search "TTL"    # retrouver
 ```
 
@@ -108,7 +110,7 @@ Le résultat est un petit fichier lisible, par exemple `.ai/memory/decisions/dec
 | `ai-env doctor` | bilan complet ; code 1 s'il y a une alerte |
 | `ai-env status` | résumé : assistants, modules, mémoire, propositions en attente |
 | `ai-env memory propose` | propose une connaissance |
-| `ai-env memory review` | relecture humaine ; `--stale` pour celles dont un fichier cité a changé |
+| `ai-env memory review` | relecture humaine ; `--accept ID --replaces ANCIEN` sans terminal ; `--stale` pour celles dont un fichier cité a changé |
 | `ai-env memory search "<mots>"` | cherche dans la mémoire, les propositions et les refus |
 | `ai-env memory archive <id>` | archive une connaissance |
 | `ai-env sync` | committe la mémoire, récupère ; envoie avec `--push` |
@@ -128,7 +130,8 @@ Au choix : Context7, Serena (incompatible avec CodeGraph), Jira Cloud, Jira d'en
 ## Limites
 
 - Claude Code a été essayé en vrai. Les hooks de Codex, Cursor, Copilot CLI et Gemini CLI suivent leur documentation (novembre 2026) mais **n'ont pas été essayés**.
-- Les réglages et serveurs MCP des modules ne concernent que Claude Code ; les autres assistants reçoivent les instructions, la mémoire et les hooks.
+- Les réglages et serveurs MCP des modules ne concernent que Claude Code ; les autres assistants reçoivent les instructions, la mémoire et les hooks. La ligne d'usage d'un module MCP (CodeGraph, Serena, Context7) dans `AGENTS.md` est donc marquée « (Claude Code) ».
+- La protection de la mémoire analyse le texte des commandes shell : elle ne voit pas tout (par exemple `bash -c "ls .ai/memory | xargs rm"`). Le hook Git `pre-commit` vérifie encore la mémoire avant chaque commit, et le diff Git montre toute modification.
 - macOS probable. Windows : init, hooks Copilot CLI (PowerShell 5.1 et 7) et hook Git `pre-commit` (Git for Windows) vérifiés ; Copilot CLI n'a pas été lancé en vrai.
 - D'après sa documentation, Gemini CLI a été remplacé par Antigravity CLI en juin 2026 : ai-env vise encore Gemini CLI.
 

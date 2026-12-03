@@ -28,7 +28,7 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis instal
 | `ai-env memory search "<mots>"` / `--tag <étiquette>` | cherche dans la mémoire, les propositions et les refus, par mots ou par étiquette |
 | `ai-env memory propose` | propose une connaissance (options, ou questions dans un terminal) |
 | `ai-env memory import <fichier>` | reprend un document existant (décisions, journal de lot…) : une proposition par section `##`, toujours relue par un humain ; `--category` (decisions par défaut), `--tags`, `--level N`. Date prise dans le titre si présente ; sections vides, trop longues (> 40 lignes) ou déjà importées écartées |
-| `ai-env memory review` | relecture humaine : accepter, tout accepter pour une catégorie, refuser (avec raison), passer ; `--category` pour une seule catégorie. Refusée quand elle est lancée par un assistant (variables `CLAUDECODE`, `COPILOT_CLI`, `GEMINI_CLI`), même avec `--accept` |
+| `ai-env memory review` | relecture humaine : accepter, tout accepter pour une catégorie, accepter comme nouvelle version d'une connaissance publiée (choisie parmi les plus proches ou par son id ; l'ancienne devient périmée), refuser (avec raison), passer ; sans terminal : `--accept ID --replaces ANCIEN` ; `--category` pour une seule catégorie. Refusée quand elle est lancée par un assistant (variables `CLAUDECODE`, `COPILOT_CLI`, `GEMINI_CLI`), même avec `--accept` |
 | `ai-env memory review --stale` | connaissances dont un fichier cité a changé : confirmer, mettre à jour, archiver |
 | `ai-env memory archive <id>` | archive une connaissance |
 | `ai-env sync` | commit de la mémoire, `git pull --rebase`, envoi seulement sur accord (`--push`) |
