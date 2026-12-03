@@ -286,6 +286,13 @@ ai --yes module install t-graphe > /dev/null
 verifie "sans Claude Code : pas de ligne pour un MCP qu'aucun assistant n'a" '! grep -q "Graphe" "$P11/AGENTS.md" && grep -q "Outil :" "$P11/AGENTS.md"'
 ai init --yes --agents claude-code > /dev/null
 verifie "Claude Code seul : ligne sans mention d'assistant ; init sans assistant retiré garde les modules" 'grep -qx -- "- Graphe : interroger le graphe avant de lire les fichiers." "$P11/AGENTS.md"'
+ai init --yes --agents claude-code,copilot > /dev/null
+verifie "Claude Code et Copilot CLI : tous deux lisent .mcp.json, ligne sans mention" 'grep -qx -- "- Graphe : interroger le graphe avant de lire les fichiers." "$P11/AGENTS.md"'
+ai init --yes --agents copilot,codex > "$T/cop1.txt"
+verifie "Copilot CLI sans Claude Code : ligne marquée Copilot CLI, serveur gardé dans .mcp.json" 'grep -qx -- "- Graphe (Copilot CLI) : interroger le graphe avant de lire les fichiers." "$P11/AGENTS.md" && json "$P11/.mcp.json" "assert \"tgraphe\" in d[\"mcpServers\"]"'
+P12="$T/projet12"; mkdir -p "$P12"
+python3 "$AE" --dir "$P12" --catalog "$CATI" init --yes --profile solo --agents copilot < /dev/null > "$T/cop2.txt"
+verifie "Copilot CLI seul : .mcp.json écrit, pas de .claude, message sur la confiance du dossier" 'json "$P12/.mcp.json" "assert d[\"mcpServers\"][\"tgraphe\"][\"type\"]==\"http\"" && [ ! -e "$P12/.claude" ] && grep -q "Copilot CLI lit aussi .mcp.json" "$T/cop2.txt"'
 verifie "Serena du catalogue : contexte claude-code, projet du dossier courant" 'grep -q "\"claude-code\"" "$ICI/catalog/serena.json" && grep -q "project-from-cwd" "$ICI/catalog/serena.json" && ! grep -q ide-assistant "$ICI/catalog/serena.json"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

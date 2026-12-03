@@ -88,6 +88,8 @@ ai-env installe aussi un hook Git `pre-commit` dans `.git/hooks/` et, selon les 
 
 **Quand une décision change**, l'assistant propose la nouvelle version avec `--replaces <id>` : à l'acceptation, l'ancienne devient « périmée » (si elle était publiée) ou est écartée (si elle attendait encore votre relecture ; `review` ne vous montre alors que la plus récente). S'il a oublié `--replaces`, choisissez dans `review` « Accepter comme nouvelle version d'une connaissance publiée » : ai-env propose les connaissances les plus proches.
 
+**Quand vous lui signalez une erreur**, l'assistant en cherche la cause (information absente, ambiguë ou périmée ; consigne non appliquée ; résultat non vérifié), propose une correction durable et garde le piège dans `experiences` avec l'étiquette de la cause : `ai-env memory search --tag consigne` montre par exemple les consignes qu'il n'a pas suivies. Il ne détecte pas seul ses erreurs : le signal vient de vous ou des contrôles (tests, hooks).
+
 Vous pouvez aussi ajouter une connaissance vous-même :
 
 ```bash
@@ -130,7 +132,7 @@ Au choix : Context7, Serena (incompatible avec CodeGraph), Jira Cloud, Jira d'en
 ## Limites
 
 - Claude Code a été essayé en vrai. Les hooks de Codex, Cursor, Copilot CLI et Gemini CLI suivent leur documentation (novembre 2026) mais **n'ont pas été essayés**.
-- Les réglages et serveurs MCP des modules ne concernent que Claude Code ; les autres assistants reçoivent les instructions, la mémoire et les hooks. La ligne d'usage d'un module MCP (CodeGraph, Serena, Context7) dans `AGENTS.md` est donc marquée « (Claude Code) ».
+- Les serveurs MCP des modules (CodeGraph, Serena, Context7) sont écrits dans `.mcp.json`, que lisent **Claude Code et Copilot CLI** (Copilot CLI après avoir accepté le dossier au premier lancement ; il demande ensuite l'accord pour chaque outil). Codex, Cursor et Gemini CLI ne les reçoivent pas : la ligne d'usage du module dans `AGENTS.md` nomme alors les assistants qui l'ont. Un serveur avec des secrets (Jira d'entreprise) reste pour Claude Code seulement. Les réglages `.claude/` ne concernent que Claude Code.
 - La protection de la mémoire analyse le texte des commandes shell : elle ne voit pas tout (par exemple `bash -c "ls .ai/memory | xargs rm"`). Le hook Git `pre-commit` vérifie encore la mémoire avant chaque commit, et le diff Git montre toute modification.
 - macOS probable. Windows : init, hooks Copilot CLI (PowerShell 5.1 et 7) et hook Git `pre-commit` (Git for Windows) vérifiés ; Copilot CLI n'a pas été lancé en vrai.
 - D'après sa documentation, Gemini CLI a été remplacé par Antigravity CLI en juin 2026 : ai-env vise encore Gemini CLI.

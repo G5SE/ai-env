@@ -413,6 +413,7 @@ git -C "$PR" add -A && git -C "$PR" commit -qm init
 ar() { python3 "$AE" --dir "$PR" --catalog "$CAT" "$@" < /dev/null; }
 idp() { basename "$(grep -l "^title: $1\$" "$PR"/.ai/inbox/proposed/*.md "$PR"/.ai/memory/*/*.md 2>/dev/null | head -1)" | cut -d- -f1-2; }
 verifie "AGENTS.md : consigne --replaces quand une décision change" 'grep -q -- "--replaces <id>" "$PR/AGENTS.md"'
+verifie "AGENTS.md : erreur signalée, cause avec preuves et étiquettes de cause" 'grep -q "Quand l.utilisateur signale une erreur" "$PR/AGENTS.md" && grep -q "contexte.*ambiguite.*consigne.*execution" "$PR/AGENTS.md"'
 ar memory propose --category decisions --title "Base de données" --source "réunion 1" --text "MySQL." > /dev/null
 A="$(idp "Base de données")"
 ar memory propose --category decisions --title "Base de données" --source "réunion 2" --text "MariaDB." --replaces "$A" > "$T/rp1.txt"; code=$?

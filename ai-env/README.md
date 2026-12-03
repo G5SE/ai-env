@@ -146,7 +146,7 @@ Un module = un fichier dans `catalog/`. Tous les champs sauf les cinq premiers s
 | `mcp` (`name`, `scope` project ou local, `config`) | serveur MCP ; `{CLE}` est remplacé par une valeur demandée |
 | `ask` (`key`, `question`, `secret`) | valeurs à demander (adresse, jeton) |
 | `plugin` (`name`, `marketplace`, `source`) | plugin Claude Code activé pour le projet |
-| `instructions` | une ligne d'usage pour l'assistant, ajoutée au bloc ai-env d'`AGENTS.md` (« Outils installés par ai-env ») tant que le module est installé ; pour un serveur MCP, seulement si Claude Code est choisi, marquée « (Claude Code) » quand d'autres assistants n'ont pas le serveur |
+| `instructions` | une ligne d'usage pour l'assistant, ajoutée au bloc ai-env d'`AGENTS.md` (« Outils installés par ai-env ») tant que le module est installé ; pour un serveur MCP, seulement si un assistant choisi le reçoit (Claude Code ; Copilot CLI pour la portée projet), avec leur nom quand d'autres assistants choisis ne l'ont pas |
 | `global_scope`, `after`, `source` | avertissement si le module touche à tous les projets ; étape à faire ensuite ; page du module |
 
 Les commandes des modules sont lancées sans entrée clavier : les questions des outils tiers (« Patch settings.json? », télémétrie) prennent leur réponse par défaut.
@@ -174,7 +174,7 @@ Modules présents et configurés sur cette machine, programme installé dans `~/
 
 ## Limites connues (0.1)
 
-- Réglages et serveurs MCP écrits pour Claude Code seulement ; les autres assistants reçoivent les instructions, la mémoire et la configuration des modules qui le prévoient (rtk).
+- Réglages `.claude/` pour Claude Code seulement. Serveurs MCP de portée projet dans `.mcp.json`, lu par Claude Code et par Copilot CLI (après confiance accordée au dossier ; `"type": "stdio"` accepté par Copilot CLI 1.0.119) ; portée locale (secrets) : Claude Code seulement. Codex, Cursor et Gemini CLI reçoivent les instructions, la mémoire et la configuration des modules qui le prévoient (rtk).
 - Pas encore de serveur MCP pour la mémoire : les assistants passent par la commande `ai-env`.
 - Testé sous Linux et sous Windows (lanceur `ai-env.cmd` : le `python` du PATH s'il est en 3.8 ou plus, sinon `py -3` ; ajout au PATH à faire soi-même). macOS probable.
 - Copilot CLI lit aussi les hooks de `.claude/settings.json` et les exécute sous PowerShell sous Windows : les commandes d'ai-env finissent donc par `; exit 0`, valable dans les deux shells, et `.github/hooks/ai-env.json` a une variante `powershell`. Un hook `preToolUse` qui échoue refuserait l'outil.

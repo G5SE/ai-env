@@ -134,7 +134,8 @@ Pour rester sans dépendance, ai-env lit un **sous-ensemble de YAML** : clés si
   - ne pas présenter une supposition comme un fait ; proposer une connaissance avec sa source ;
   - commandes du projet (`make test`…), secrets interdits, et pas de choix technique deviné ;
   - si un fait ou une décision change : proposer la nouvelle version avec `--replaces <id>` (2026-12-03) ;
-  - « Outils installés par ai-env » : une ligne d'usage par module installé qui en a une (champ `instructions` du catalogue : CodeGraph, Serena, Context7 ; rien pour rtk, dont le hook suffit). Un serveur MCP n'étant enregistré que pour Claude Code, sa ligne n'apparaît qu'avec Claude Code, marquée « (Claude Code) » si d'autres assistants sont choisis (2026-12-03).
+  - erreur signalée par l'utilisateur : cause cherchée avec preuves (information absente, ambiguë ou périmée ; consigne non appliquée ; résultat non vérifié), correction durable (connaissance ou `--replaces` ; sinon test ou contrôle plutôt qu'une consigne de plus), piège proposé en `experiences` avec l'étiquette `contexte`, `ambiguite`, `consigne` ou `execution`. `memory search --tag <cause>` montre ensuite quelle cause revient le plus (2026-12-03). L'IA ne détecte pas seule ses erreurs : le signal vient de l'utilisateur ou des contrôles (tests, hooks) ;
+  - « Outils installés par ai-env » : une ligne d'usage par module installé qui en a une (champ `instructions` du catalogue : CodeGraph, Serena, Context7 ; rien pour rtk, dont le hook suffit). Pour un serveur MCP, la ligne n'apparaît que si un assistant choisi le reçoit (Claude Code ; Copilot CLI, qui lit aussi `.mcp.json`, pour la portée projet), et nomme ces assistants quand d'autres assistants choisis ne l'ont pas (2026-12-03).
 - `CLAUDE.md` contient `@AGENTS.md` (ajouté s'il manque).
 - `CLAUDE.md` importe aussi `.ai/memory/index.md` (chargé à chaque session) et `.ai/agents/claude-code.md`, qui contient les consignes de résumé (« Compact instructions »).
 - (choix 0.1) `.ai/agents/<assistant>.md` : consignes propres à un assistant, en Markdown, cité seulement s'il a du contenu. Où chaque assistant lit ses instructions est connu d'ai-env : Codex lit `AGENTS.md` ; `ai-env context generate` écrit `.cursor/rules/ai-env.mdc`, `.github/copilot-instructions.md` et `GEMINI.md`, courts et renvoyant à `AGENTS.md`.
@@ -198,7 +199,8 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 
 - **Remplacer une décision** : `memory propose --replaces` vise une connaissance publiée ou une proposition en attente. Dans le second cas, `review` ne montre que la plus récente ; l'accepter écarte les précédentes (`inbox/rejected/`, raison « remplacée par … », en suivant la chaîne) ; la refuser fait revenir la précédente. Une telle proposition est toujours relue, même en validation `auto`. La nouvelle version peut garder le titre de l'ancienne ; une version écartée ne bloque pas un titre proche (avertissement seulement).
 - **Remplacement non déclaré** : dans `review`, « Accepter comme nouvelle version d'une connaissance publiée » liste les 5 plus proches de la même catégorie (titre, texte, fichiers cités) ; numéro ou identifiant. Sans terminal : `review --accept ID --replaces ANCIEN`.
-- **Consignes des modules** dans `AGENTS.md` (section 7). Serena : `--context claude-code --project-from-cwd`, d'après sa documentation de décembre 2026 (`ide-assistant` et `--project .` n'y figurent plus).
+- **Consignes des modules** dans `AGENTS.md` (section 7).
+- **Copilot CLI et les serveurs MCP** : d'après sa documentation, Copilot CLI lit `.mcp.json` et `.github/mcp.json` du dépôt (le premier l'emporte), après confiance accordée au dossier au premier lancement. Le schéma de Copilot CLI 1.0.119 accepte `"type": "stdio"` (« local » en est l'ancien alias) : le `.mcp.json` d'ai-env sert donc tel quel à Claude Code et à Copilot CLI. Un serveur de portée locale (secrets) reste pour Claude Code ; pour Copilot CLI, `copilot mcp add` l'ajoute à la configuration utilisateur. Serena : `--context claude-code --project-from-cwd`, d'après sa documentation de décembre 2026 (`ide-assistant` et `--project .` n'y figurent plus).
 - **Protection de la mémoire** : commandes PowerShell et cmd (Copilot CLI sous Windows), chemins avec antislash, outils de lecture (`grep copy .ai/memory/…` n'est plus pris pour une écriture), guillemets, tubes (`gci .ai\memory | ri`, `… | xargs rm`), alias en `.exe`.
 
 ## 10. Plus tard (hors 0.1)
@@ -206,7 +208,7 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 - Serveur MCP pour la mémoire (lecture et proposition depuis l'agent sans ligne de commande).
 - Hook de début de session (Claude Code d'abord). Le hook de fin de session est fait (0.1, après l'essai) : `ai-env hook stop`, réglage `rappel_memoire` (bloquer par défaut, message, non).
 - Recherche avancée ; contrôle des contradictions non déclarées (aujourd'hui : relecture humaine, avec les connaissances proches proposées).
-- Serveurs MCP des modules enregistrés pour Copilot CLI (assistant utilisé avec Claude Code) ; les autres assistants seulement si le besoin apparaît.
+- Serveurs MCP pour Codex, Cursor et Gemini CLI, seulement si le besoin apparaît (Copilot CLI : fait le 2026-12-03, il lit `.mcp.json`). Pour Copilot CLI, pré-approuver les outils MCP (aujourd'hui : accord demandé à la première utilisation de chaque outil ; ses autorisations enregistrées sont dans la configuration utilisateur).
 - Windows et macOS testés ; installation par paquet.
 
 ## 11. Étapes
