@@ -427,7 +427,7 @@ ar memory propose --category decisions --title "Base de données" --source "réu
 B="$(ls "$PR"/.ai/inbox/proposed/ | grep -v "^$A-" | cut -d- -f1-2)"
 verifie "même titre accepté quand il remplace, avec avertissement" '[ $code -eq 0 ] && [ -n "$B" ] && grep -q "remplace la proposition en attente $A" "$T/rp1.txt"'
 ar memory propose --category decisions --title "SGBD retenu : PostgreSQL" --source "réunion 3" --text "PostgreSQL 16." --replaces "$B" > /dev/null
-C="$(idp "SGBD retenu : PostgreSQL")"
+C="$(ls "$PR"/.ai/inbox/proposed/ | grep -v "^$A-\|^$B-" | cut -d- -f1-2)"   # titre avec « : », écrit entre guillemets
 ar memory propose --category operations --title "Sauvegarde MySQL" --source "réunion 1" --text "mysqldump chaque nuit." --replaces "$A" > "$T/rp2.txt"
 verifie "remplacer une proposition en attente : relecture humaine même en auto" 'grep -q "relecture humaine obligatoire" "$T/rp2.txt" && ! ls "$PR"/.ai/memory/operations/ | grep -q sauvegarde'
 O="$(idp "Sauvegarde MySQL")"; ar memory review --reject "$O" --reason "essai" > /dev/null

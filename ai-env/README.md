@@ -4,7 +4,7 @@ Prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Cop
 
 Script Python 3 sans dépendance, lancé dans le terminal : **il ne consomme aucun token**. Relançable sans risque. Spécification : [`docs/ai-env.md`](../docs/ai-env.md).
 
-État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 324 vérifications, sous Linux et sous Windows à chaque push (`.github/workflows/tests.yml`)) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
+État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 328 vérifications, sous Linux et sous Windows à chaque push (`.github/workflows/tests.yml`)) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
 
 ```bash
 git clone https://github.com/G5SE/ai-env.git   # une seule fois
