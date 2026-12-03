@@ -28,10 +28,10 @@
         "serena",
         "start-mcp-server",
         "--context",
-        "ide-assistant",
-        "--project",
-        "."
+        "claude-code",
+        "--project-from-cwd"
       ]
     }
-  }
+  },
+  "instructions": "pour trouver un symbole, ses références ou la structure d'un fichier, préférer `find_symbol`, `find_referencing_symbols` et `get_symbols_overview` à la lecture de fichiers entiers."
 }

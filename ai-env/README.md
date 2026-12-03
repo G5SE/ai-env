@@ -146,6 +146,7 @@ Un module = un fichier dans `catalog/`. Tous les champs sauf les cinq premiers s
 | `mcp` (`name`, `scope` project ou local, `config`) | serveur MCP ; `{CLE}` est remplacé par une valeur demandée |
 | `ask` (`key`, `question`, `secret`) | valeurs à demander (adresse, jeton) |
 | `plugin` (`name`, `marketplace`, `source`) | plugin Claude Code activé pour le projet |
+| `instructions` | une ligne d'usage pour l'assistant, ajoutée au bloc ai-env d'`AGENTS.md` (« Outils installés par ai-env ») tant que le module est installé ; pour un serveur MCP, seulement si Claude Code est choisi, marquée « (Claude Code) » quand d'autres assistants n'ont pas le serveur |
 | `global_scope`, `after`, `source` | avertissement si le module touche à tous les projets ; étape à faire ensuite ; page du module |
 
 Les commandes des modules sont lancées sans entrée clavier : les questions des outils tiers (« Patch settings.json? », télémétrie) prennent leur réponse par défaut.
