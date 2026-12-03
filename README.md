@@ -86,7 +86,7 @@ ai-env installe aussi un hook Git `pre-commit` dans `.git/hooks/` et, selon les 
    - **mise en attente** pour `architecture` et `decisions`, jusqu'à votre relecture.
 4. Vous relisez avec `ai-env memory review`, puis vous partagez avec `ai-env sync`.
 
-**Quand une décision change**, l'assistant propose la nouvelle version avec `--replaces <id>` : à l'acceptation, l'ancienne devient « périmée » (si elle était publiée) ou est écartée (si elle attendait encore votre relecture ; `review` ne vous montre alors que la plus récente). S'il a oublié `--replaces`, choisissez dans `review` « Accepter comme nouvelle version d'une connaissance publiée » : ai-env propose les connaissances les plus proches.
+**Quand une décision change**, l'assistant propose la nouvelle version avec `--replaces <id>` : à l'acceptation, l'ancienne devient « périmée » (si elle était publiée) ou est écartée (si elle attendait encore votre relecture ; `review` ne vous montre alors que la plus récente). Une version plus récente peut reprendre le titre d'une version plus ancienne de la même chaîne. S'il a oublié `--replaces`, choisissez dans `review` « Accepter comme nouvelle version d'une connaissance publiée » : ai-env propose les connaissances les plus proches.
 
 **Quand vous lui signalez une erreur**, l'assistant en cherche la cause (information absente, ambiguë ou périmée ; consigne non appliquée ; résultat non vérifié), propose une correction durable et garde le piège dans `experiences` avec l'étiquette de la cause : `ai-env memory search --tag consigne` montre par exemple les consignes qu'il n'a pas suivies. Il ne détecte pas seul ses erreurs : le signal vient de vous ou des contrôles (tests, hooks).
 
@@ -129,7 +129,9 @@ Le résultat est un petit fichier lisible, par exemple `.ai/memory/decisions/dec
 
 Au choix : Context7, Serena (incompatible avec CodeGraph), Jira Cloud, Jira d'entreprise. Les secrets (jeton Jira) ne sont pas écrits dans le projet.
 
-**Serena** est installé comme le recommande sa documentation (`uv tool install -p 3.13 serena-agent`, avec `uv` installé au besoin, Windows compris) et lancé avec sa propre mémoire désactivée (`--add-mode no-memories`) : la mémoire du projet reste celle d'ai-env. Ses langages se déclarent dans `.serena/project.yml` (`serena project create`). Angular n'y est pas détecté automatiquement : `ai-env doctor` signale un projet Angular ou .NET absent de `languages:`, `typescript`/`html` à retirer à côté d'`angular`, un `npm install` manquant, et PowerShell 7 manquant pour C# sous Windows. Une configuration plus ancienne (lancement par `uvx`) est signalée par `doctor` et mise à jour par `ai-env module install serena`.
+**Serena** est installé comme le recommande sa documentation (`uv tool install -p 3.13 serena-agent`, avec `uv` installé au besoin, Windows compris) et lancé avec sa propre mémoire désactivée (`--add-mode no-memories`) : la mémoire du projet reste celle d'ai-env. Ses langages se déclarent dans `.serena/project.yml` (`serena project create`). Angular n'y est pas détecté automatiquement : `ai-env doctor` signale un projet Angular ou .NET absent de `languages:`, `typescript`/`html` à retirer à côté d'`angular`, un `npm install` manquant, et PowerShell 7 manquant pour C# sous Windows. Une configuration plus ancienne (lancement par `uvx`) est signalée par `doctor` et mise à jour par `ai-env module install serena`. Avec Copilot CLI comme seul assistant, Serena est lancé dans le contexte `copilot-cli` ; avec Claude Code, dans `claude-code`.
+
+`ai-env doctor` regarde aussi les serveurs MCP déclarés hors du projet (`~/.claude.json`, `~/.copilot/mcp-config.json`), sans les modifier : il signale un module incompatible encore déclaré (CodeGraph à côté de Serena) ou un Serena dont la mémoire est active, avec la commande qui le retire.
 
 ## Limites
 

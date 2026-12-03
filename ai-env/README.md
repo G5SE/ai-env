@@ -4,7 +4,7 @@ Prépare un projet pour plusieurs assistants IA (Claude Code, Codex, Cursor, Cop
 
 Script Python 3 sans dépendance, lancé dans le terminal : **il ne consomme aucun token**. Relançable sans risque. Spécification : [`docs/ai-env.md`](../docs/ai-env.md).
 
-État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 296 vérifications sous Linux) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
+État : **v0.1.0**, testée (`tests/test_ai_env.sh`, `tests/test_memory.sh` et `tests/test_hooks.sh`, 314 vérifications sous Linux) et essayée sur un projet BIND9 de démonstration avec de vraies sessions Claude Code (`docs/essai-ai-env.md`, projet recréé par `tests/demo/create-bind9-project.sh`). Pas encore essayée sur un vrai projet.
 
 ```bash
 git clone https://github.com/G5SE/ai-env.git   # une seule fois
@@ -53,7 +53,8 @@ CLAUDE.md                 bloc ai-env : @AGENTS.md, @.ai/memory/index.md, @.ai/a
 .ai/agents/<assistant>.md consignes propres à un assistant (facultatif)
 .ai/integrations/         modules installés et leurs réglages sans secret
 .ai/local/                propre à la machine, ignoré par git
-Makefile                  make test rempli si pytest, unittest, npm test, go test ou cargo test est reconnu
+Makefile                  make test rempli si pytest, unittest, npm test, go test ou cargo test est reconnu ;
+                          AGENTS.md ne cite que les cibles configurées (recalculé par context generate)
                           (+ npm test des sous-dossiers comme frontend/ ; Python du .venv s'il existe)
 ```
 
@@ -143,7 +144,7 @@ Un module = un fichier dans `catalog/`. Tous les champs sauf les cinq premiers s
 | `telemetry` (`info`, `disable`) | signalée à l'installation ; `disable` est proposé |
 | `settings` | fusionné dans `.claude/settings.json` (si Claude Code est choisi) |
 | `{ai_env}` | dans `install`, `configure` et `uninstall` : dossier d'ai-env (scripts fournis, comme `scripts/install-rtk.ps1`) |
-| `mcp` (`name`, `scope` project ou local, `config`) | serveur MCP ; `{CLE}` est remplacé par une valeur demandée |
+| `mcp` (`name`, `scope` project ou local, `config`, `copilot_config`) | serveur MCP ; `{CLE}` est remplacé par une valeur demandée ; `copilot_config`, facultatif, remplace `config` quand Copilot CLI est le seul assistant choisi à lire `.mcp.json` |
 | `ask` (`key`, `question`, `secret`) | valeurs à demander (adresse, jeton) |
 | `plugin` (`name`, `marketplace`, `source`) | plugin Claude Code activé pour le projet |
 | `instructions` | une ligne d'usage pour l'assistant, ajoutée au bloc ai-env d'`AGENTS.md` (« Outils installés par ai-env ») tant que le module est installé ; pour un serveur MCP, seulement si un assistant choisi le reçoit (Claude Code ; Copilot CLI pour la portée projet), avec leur nom quand d'autres assistants choisis ne l'ont pas |
@@ -156,7 +157,7 @@ Les commandes des modules sont lancées sans entrée clavier : les questions des
 | permissions-base | tous | interdit `.env`, `secrets/`, `*.pem`, `*.key` ; autorise make, git status/diff/log, rtk |
 | rtk | tous | installe (Windows : `scripts/install-rtk.ps1`, somme SHA-256 vérifiée ; `RTK_EDITION=oss` pour l'édition Apache-2.0), puis `rtk init -g` pour chaque assistant choisi (`--copilot`, `--gemini`, `--codex`, `--agent cursor` ; hook global, signalé) |
 | CodeGraph | solo, team | installe, serveur MCP, permissions, `codegraph init`, propose de couper sa télémétrie |
-| Serena | au choix | exclu si CodeGraph est choisi (et inversement) ; `uv tool install -p 3.13 serena-agent` (uv installé au besoin, Linux, macOS, Windows) ; serveur MCP `serena start-mcp-server --context claude-code --project-from-cwd --add-mode no-memories` (sa mémoire est désactivée au profit de celle d'ai-env) ; `doctor` vérifie `.serena/project.yml` face aux projets Angular et .NET |
+| Serena | au choix | exclu si CodeGraph est choisi (et inversement) ; `uv tool install -p 3.13 serena-agent` (uv installé au besoin, Linux, macOS, Windows) ; serveur MCP `serena start-mcp-server --context claude-code --project-from-cwd --add-mode no-memories` (sa mémoire est désactivée au profit de celle d'ai-env ; contexte `copilot-cli` quand Copilot CLI est le seul assistant choisi, champ `copilot_config` du catalogue) ; `doctor` vérifie `.serena/project.yml` face aux projets Angular et .NET |
 | Context7 | au choix | serveur MCP http |
 | Jira Cloud | au choix | serveur officiel Atlassian, connexion ensuite avec `/mcp` |
 | Jira d'entreprise | au choix | adresse et jeton demandés, serveur `mcp-atlassian` en portée locale |
@@ -166,7 +167,7 @@ Profils : **minimal** = permissions + rtk ; **solo** = + CodeGraph ; **team** = 
 
 ## Bilan : `ai-env doctor`
 
-Modules présents et configurés sur cette machine, programme installé dans `~/.local/bin` mais absent du PATH, conflits, instructions et protection de chaque assistant, commande `ai-env` accessible, vérification avant commit installée sur cette machine, hooks par événement, y compris ceux de `~/.copilot/hooks` (alerte si deux hooks PreToolUse visent Bash), lignes chargées à chaque session par Claude Code (imports compris, alerte au-delà de 200), mémoire (fichiers illisibles, identifiants en double, propositions en attente depuis plus de 14 jours, secrets, fichiers cités disparus ou modifiés depuis, index pas à jour), secrets dans `.mcp.json` et `.claude/settings.json`, fichiers locaux non ignorés par git.
+Modules présents et configurés sur cette machine, programme installé dans `~/.local/bin` mais absent du PATH, conflits, instructions et protection de chaque assistant, commande `ai-env` accessible, vérification avant commit installée sur cette machine, hooks par événement, y compris ceux de `~/.copilot/hooks` (alerte si deux hooks PreToolUse visent Bash), lignes chargées à chaque session par Claude Code (imports compris, alerte au-delà de 200), mémoire (fichiers illisibles, identifiants en double, propositions en attente depuis plus de 14 jours, secrets, fichiers cités disparus ou modifiés depuis, index pas à jour), secrets dans `.mcp.json` et `.claude/settings.json`, fichiers locaux non ignorés par git. Serveurs MCP hors du projet, lus sans rien modifier et cités par leur nom seulement : `~/.claude.json` (portées utilisateur et locale de Claude Code) et `~/.copilot/mcp-config.json` (ou `$COPILOT_HOME`) ; alerte pour un module incompatible avec ceux du projet (CodeGraph à côté de Serena) ou un Serena dont la mémoire est active, avec la commande de retrait (`claude mcp remove NOM -s user|local`, `copilot mcp remove NOM`). Contexte Serena de `.mcp.json` qui ne correspond pas aux assistants choisis.
 
 ## Reprise d'un projet préparé par flow-setup
 

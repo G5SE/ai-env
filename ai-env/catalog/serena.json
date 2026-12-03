@@ -30,6 +30,18 @@
         "--add-mode",
         "no-memories"
       ]
+    },
+    "copilot_config": {
+      "type": "stdio",
+      "command": "serena",
+      "args": [
+        "start-mcp-server",
+        "--context",
+        "copilot-cli",
+        "--project-from-cwd",
+        "--add-mode",
+        "no-memories"
+      ]
     }
   },
   "instructions": "pour trouver un symbole, ses références ou la structure d'un fichier, préférer `find_symbol`, `find_referencing_symbols` et `get_symbols_overview` à la lecture de fichiers entiers. Sa mémoire est désactivée : la mémoire du projet est celle d'ai-env.",

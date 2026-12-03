@@ -8,5 +8,4 @@
 - **Quand l'utilisateur signale une erreur**, en chercher la cause avec preuves : information absente, ambiguë ou périmée, consigne non appliquée, ou résultat non vérifié. Proposer la correction qui l'empêche de revenir (connaissance ou `--replaces` pour l'information ; test ou contrôle pour le reste), et si le piège peut se reproduire, le proposer en `experiences` avec l'étiquette de sa cause (`contexte`, `ambiguite`, `consigne` ou `execution`).
 - Ne jamais présenter une supposition comme un fait. Ne pas deviner un choix technique absent de la mémoire : poser la question.
 - Ne pas modifier `.ai/memory/` ni `.ai/inbox/` à la main : passer par `ai-env`. Selon la catégorie, une proposition est publiée après des contrôles automatiques ou relue par un humain (`ai-env memory review`).
-- Commandes du projet : `make test`, `make lint`, `make build` (voir le Makefile).
-- Ne jamais lire `.env` ni les fichiers de secrets ; ne pas recopier de secret dans le code, la mémoire ou un message.
+{commandes}- Ne jamais lire `.env` ni les fichiers de secrets ; ne pas recopier de secret dans le code, la mémoire ou un message.

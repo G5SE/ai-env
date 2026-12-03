@@ -460,4 +460,23 @@ verifie "--replaces vers une connaissance déjà périmée : refus" '[ $code -ne
 an memory review --accept dec-004 --replaces dec-001 > "$T/n4.txt"; code=$?
 verifie "--accept --replaces : sans terminal, même effet" '[ $code -eq 0 ] && grep -qx "replaces: dec-001" "$PN"/.ai/memory/decisions/dec-004-*.md && grep -qx "status: superseded" "$PN"/.ai/memory/decisions/dec-001-*.md'
 
+echo
+echo "--replaces en chaîne : le titre d'une version plus ancienne de la même chaîne peut revenir"
+PC="$T/projet-chaine"; mkdir -p "$PC"; git -C "$PC" init -q -b main
+python3 "$AE" --dir "$PC" --catalog "$CAT" init --yes --agents claude-code > /dev/null
+ac() { python3 "$AE" --dir "$PC" --catalog "$CAT" "$@" < /dev/null; }
+ac memory propose --category decisions --title "Format des journaux" --source "réunion 1" --text "Texte brut." > /dev/null
+ac memory review --accept dec-001 > /dev/null
+ac memory propose --category decisions --title "Journaux au format JSON" --source "réunion 2" --text "JSON." --replaces dec-001 > /dev/null
+ac memory propose --category decisions --title "Format des journaux" --source "réunion 3" --text "Texte brut, finalement." --replaces dec-002 > "$T/ch1.txt"; code=$?
+verifie "C remplace B qui remplace A publiée : le titre de A n'est pas un doublon" '[ $code -eq 0 ] && ! grep -q "doublon de dec-001" "$T/ch1.txt" && [ -f "$(ls "$PC"/.ai/inbox/proposed/dec-003-*.md)" ]'
+ac memory propose --category decisions --title "Format des journaux" --source "réunion 4" --text "Autre." > "$T/ch2.txt"; code=$?
+verifie "hors de la chaîne, le même titre reste un doublon" '[ $code -eq 1 ] && grep -q "doublon de dec-001" "$T/ch2.txt"'
+ac memory review --accept dec-003 > "$T/ch3.txt"; code=$?
+verifie "acceptée : la version intermédiaire écartée, la publiée périmée" '[ $code -eq 0 ] && grep -qx "status: superseded" "$PC"/.ai/memory/decisions/dec-001-*.md && [ -f "$(ls "$PC"/.ai/inbox/rejected/dec-002-*.md)" ]'
+ac memory propose --category decisions --title "Niveau des journaux" --source "réunion 5" --text "INFO." > /dev/null
+ac memory propose --category decisions --title "Niveau des journaux : DEBUG" --source "réunion 6" --text "DEBUG." --replaces dec-004 > /dev/null
+ac memory propose --category decisions --title "Niveau des journaux" --source "réunion 7" --text "INFO, finalement." --replaces dec-005 > "$T/ch4.txt"; code=$?
+verifie "même cas quand A attend encore sa relecture" '[ $code -eq 0 ] && ! grep -q "doublon de dec-004" "$T/ch4.txt"'
+
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi
