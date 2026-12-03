@@ -10,28 +10,28 @@
   "conflicts": [
     "codegraph"
   ],
-  "detect": "uvx --version",
+  "detect": "serena --help",
   "install": {
-    "linux": "curl -LsSf https://astral.sh/uv/install.sh | sh",
-    "mac": "curl -LsSf https://astral.sh/uv/install.sh | sh",
-    "windows": null
+    "linux": "(command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh) && uv tool install -p 3.13 serena-agent",
+    "mac": "(command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh) && uv tool install -p 3.13 serena-agent",
+    "windows": "(where uv >nul 2>&1 || powershell -NoProfile -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\") && uv tool install -p 3.13 serena-agent"
   },
   "mcp": {
     "name": "serena",
     "scope": "project",
     "config": {
       "type": "stdio",
-      "command": "uvx",
+      "command": "serena",
       "args": [
-        "--from",
-        "git+https://github.com/oraios/serena",
-        "serena",
         "start-mcp-server",
         "--context",
         "claude-code",
-        "--project-from-cwd"
+        "--project-from-cwd",
+        "--add-mode",
+        "no-memories"
       ]
     }
   },
-  "instructions": "pour trouver un symbole, ses références ou la structure d'un fichier, préférer `find_symbol`, `find_referencing_symbols` et `get_symbols_overview` à la lecture de fichiers entiers."
+  "instructions": "pour trouver un symbole, ses références ou la structure d'un fichier, préférer `find_symbol`, `find_referencing_symbols` et `get_symbols_overview` à la lecture de fichiers entiers. Sa mémoire est désactivée : la mémoire du projet est celle d'ai-env.",
+  "install_help": "Méthode de la documentation de Serena : uv tool install -p 3.13 serena-agent (uv : https://docs.astral.sh/uv/ ; sous Windows, winget install --id=astral-sh.uv -e convient aussi). Mise à jour : uv tool upgrade serena-agent. Langages : .serena/project.yml (serena project create) ; ai-env doctor vérifie Angular et .NET."
 }

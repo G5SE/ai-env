@@ -293,6 +293,43 @@ verifie "Copilot CLI sans Claude Code : ligne marquée Copilot CLI, serveur gard
 P12="$T/projet12"; mkdir -p "$P12"
 python3 "$AE" --dir "$P12" --catalog "$CATI" init --yes --profile solo --agents copilot < /dev/null > "$T/cop2.txt"
 verifie "Copilot CLI seul : .mcp.json écrit, pas de .claude, message sur la confiance du dossier" 'json "$P12/.mcp.json" "assert d[\"mcpServers\"][\"tgraphe\"][\"type\"]==\"http\"" && [ ! -e "$P12/.claude" ] && grep -q "Copilot CLI lit aussi .mcp.json" "$T/cop2.txt"'
+echo "Serena : configuration et langages (doctor)"
+CATS="$T/catalogue-serena"; mkdir -p "$CATS"
+python3 - "$ICI/catalog/serena.json" "$CATS/serena.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+d["detect"] = "true"; d["install"] = {"linux": "true", "mac": "true", "windows": "true"}
+json.dump(d, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)
+EOF
+P13="$T/projet13"; mkdir -p "$P13/frontend/node_modules/@angular/core" "$P13/api"
+echo '{}' > "$P13/frontend/angular.json"; echo '<Project/>' > "$P13/api/Api.csproj"
+s13() { python3 "$AE" --dir "$P13" --catalog "$CATS" "$@" < /dev/null; }
+s13 init --yes --profile minimal --agents claude-code,copilot > /dev/null; s13 --yes module install serena > /dev/null
+verifie "Serena : lancé par la commande serena, mémoire de Serena désactivée, contexte claude-code" 'json "$P13/.mcp.json" "c=d[\"mcpServers\"][\"serena\"]; assert c[\"command\"]==\"serena\" and c[\"args\"][:2]==[\"start-mcp-server\",\"--context\"] and \"no-memories\" in c[\"args\"] and \"--project-from-cwd\" in c[\"args\"]"'
+verifie "AGENTS.md : ligne Serena sans mention (Claude Code et Copilot CLI l'ont), mémoire désactivée" 'grep -q "^- Serena : .*mémoire du projet est celle d.ai-env" "$P13/AGENTS.md"'
+s13 doctor > "$T/s1.txt"
+verifie "doctor : project.yml absent signalé, Angular à ajouter à la main" 'grep -q "project.yml absent" "$T/s1.txt" && grep -q "sauf Angular" "$T/s1.txt"'
+mkdir -p "$P13/.serena"; printf 'project_name: p13\nlanguages:\n- python\n- typescript\nignored_paths: []\n' > "$P13/.serena/project.yml"
+s13 doctor > "$T/s2.txt"
+verifie "doctor : angular et csharp manquants signalés (projets dans des sous-dossiers)" 'grep -q "Angular (frontend/angular.json), mais « angular » absent" "$T/s2.txt" && grep -q ".NET (api/Api.csproj), mais « csharp » absent" "$T/s2.txt"'
+printf 'languages: [csharp, angular, typescript]  # commentaire\n' > "$P13/.serena/project.yml"
+s13 doctor > "$T/s3.txt"
+verifie "doctor : liste entre crochets lue, typescript à retirer avec angular" 'grep -q "retirer « typescript » et « html »" "$T/s3.txt" && ! grep -q "absent de languages" "$T/s3.txt"'
+printf 'languages:\n  - name: csharp_omnisharp\n  - name: angular\n' > "$P13/.serena/project.yml"
+s13 doctor > "$T/s4.txt"
+verifie "doctor : forme « - name: », variante csharp_omnisharp acceptée, rien à signaler" 'grep -q "configuration et langages cohérents" "$T/s4.txt"'
+rm -rf "$P13/frontend/node_modules"
+s13 doctor > "$T/s5.txt"
+verifie "doctor : npm install manquant pour le serveur Angular" 'grep -q "npm install » dans frontend" "$T/s5.txt"'
+python3 - "$P13/.mcp.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1])); d["mcpServers"]["serena"] = {"type": "stdio", "command": "uvx", "args": ["--from", "git+https://github.com/oraios/serena", "serena", "start-mcp-server"]}
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+s13 doctor > "$T/s6.txt"
+verifie "doctor : ancienne configuration (uvx) signalée, avec la commande qui la met à jour" 'grep -q "configuration ancienne dans .mcp.json" "$T/s6.txt" && grep -q "ai-env module install serena" "$T/s6.txt"'
+s13 --yes module install serena > /dev/null
+verifie "module install serena : .mcp.json remis à jour" 'json "$P13/.mcp.json" "assert d[\"mcpServers\"][\"serena\"][\"command\"]==\"serena\""'
 verifie "Serena du catalogue : contexte claude-code, projet du dossier courant" 'grep -q "\"claude-code\"" "$ICI/catalog/serena.json" && grep -q "project-from-cwd" "$ICI/catalog/serena.json" && ! grep -q ide-assistant "$ICI/catalog/serena.json"'
 echo
 if [ $ECHECS -eq 0 ]; then echo "TOUT PASSE"; else echo "$ECHECS ÉCHEC(S)"; exit 1; fi

@@ -129,6 +129,8 @@ Le résultat est un petit fichier lisible, par exemple `.ai/memory/decisions/dec
 
 Au choix : Context7, Serena (incompatible avec CodeGraph), Jira Cloud, Jira d'entreprise. Les secrets (jeton Jira) ne sont pas écrits dans le projet.
 
+**Serena** est installé comme le recommande sa documentation (`uv tool install -p 3.13 serena-agent`, avec `uv` installé au besoin, Windows compris) et lancé avec sa propre mémoire désactivée (`--add-mode no-memories`) : la mémoire du projet reste celle d'ai-env. Ses langages se déclarent dans `.serena/project.yml` (`serena project create`). Angular n'y est pas détecté automatiquement : `ai-env doctor` signale un projet Angular ou .NET absent de `languages:`, `typescript`/`html` à retirer à côté d'`angular`, un `npm install` manquant, et PowerShell 7 manquant pour C# sous Windows. Une configuration plus ancienne (lancement par `uvx`) est signalée par `doctor` et mise à jour par `ai-env module install serena`.
+
 ## Limites
 
 - Claude Code a été essayé en vrai. Les hooks de Codex, Cursor, Copilot CLI et Gemini CLI suivent leur documentation (novembre 2026) mais **n'ont pas été essayés**.
