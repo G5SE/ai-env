@@ -2862,8 +2862,9 @@ def derniere_modif_git(ctx, rel):
 
 
 def langages_serena(texte):
-    """Valeurs de « languages: » dans .serena/project.yml : liste entre crochets, ou lignes « - x » / « - name: x »."""
-    m = re.search(r"^languages:[ \t]*(.*)$", texte, re.M)
+    """Serveurs de langage de .serena/project.yml : clé « language_servers: » (Serena 1.7 et après), sinon l'ancienne
+    « languages: » (migrée par Serena) ; liste entre crochets, ou lignes « - x » / « - name: x »."""
+    m = re.search(r"^language_servers:[ \t]*(.*)$", texte, re.M) or re.search(r"^languages:[ \t]*(.*)$", texte, re.M)
     if not m:
         return None
     reste = m.group(1).split("#")[0].strip()
@@ -2871,7 +2872,7 @@ def langages_serena(texte):
         valeurs = reste.strip("[]").split(",")
     else:
         valeurs = []
-        for l in texte[m.end():].split("\n")[1:]:   # lignes qui suivent « languages: »
+        for l in texte[m.end():].split("\n")[1:]:   # lignes qui suivent la clé
             if not l.strip() or l.lstrip().startswith("#"):
                 continue
             v = re.match(r"\s*-\s*(?:name:\s*)?(.*)", l)
@@ -2921,13 +2922,20 @@ def verifier_serena(ctx, config_mcp, agents=None):
         langues = langages_serena(ctx.lire(".serena/project.yml")) or []
         for nom, quoi in attendus:
             if not any(l == nom or l.startswith(nom + "_") for l in langues):
-                alertes.append(f"Serena : {quoi}, mais « {nom} » absent de languages: dans .serena/project.yml")
+                alertes.append(f"Serena : {quoi}, mais « {nom} » absent de language_servers: dans .serena/project.yml")
         if "angular" in langues and any(l in ("typescript", "html") for l in langues):
-            alertes.append("Serena : avec « angular », retirer « typescript » et « html » de languages: "
+            alertes.append("Serena : avec « angular », retirer « typescript » et « html » de language_servers: "
                            "(le serveur Angular les couvre, d'après la documentation de Serena)")
-    if angular and not (angular.parent / "node_modules" / "@angular" / "core").exists():
-        alertes.append(f"Serena : le serveur Angular a besoin de « npm install » dans {ctx.rel(angular.parent) if angular.parent != ctx.dossier else 'le projet'} "
-                       "(@angular/core introuvable)")
+    # Serena cherche @angular/core à la racine du projet, ou dans un dossier au-dessus (monorepo), pas dans un sous-dossier
+    racines = [ctx.dossier] + list(ctx.dossier.parents)
+    if angular and not any((d / "node_modules" / "@angular" / "core").exists() for d in racines):
+        sous = (angular.parent / "node_modules" / "@angular" / "core").exists() and angular.parent != ctx.dossier
+        alertes.append("Serena : le serveur Angular cherche @angular/core dans node_modules à la racine du projet "
+                       "(ou au-dessus), introuvable : « npm install » à la racine"
+                       + (f" ; {ctx.rel(angular.parent)}/node_modules ne suffit pas" if sous else "")
+                       + (f" (sans package.json à la racine : un package.json racine qui déclare {ctx.rel(angular.parent)} "
+                          "comme workspace npm installe les dépendances à la racine)"
+                          if angular.parent != ctx.dossier and not ctx.chemin("package.json").exists() else ""))
     if dotnet and plateforme() == "windows" and not shutil.which("pwsh"):
         alertes.append("Serena : C# sous Windows demande PowerShell 7 (pwsh) : winget install Microsoft.PowerShell")
     return alertes

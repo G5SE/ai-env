@@ -14,7 +14,7 @@
   "install": {
     "linux": "(command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh) && uv tool install -p 3.13 serena-agent",
     "mac": "(command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh) && uv tool install -p 3.13 serena-agent",
-    "windows": "(where uv >nul 2>&1 || powershell -NoProfile -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\") && uv tool install -p 3.13 serena-agent"
+    "windows": "(where uv >nul 2>&1 || powershell -NoProfile -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\") && set \"UV_SYSTEM_CERTS=true\" && set \"UV_NATIVE_TLS=true\" && uv tool install -p 3.13 serena-agent"
   },
   "mcp": {
     "name": "serena",
@@ -45,5 +45,5 @@
     }
   },
   "instructions": "pour trouver un symbole, ses références ou la structure d'un fichier, préférer `find_symbol`, `find_referencing_symbols` et `get_symbols_overview` à la lecture de fichiers entiers. Sa mémoire est désactivée : la mémoire du projet est celle d'ai-env.",
-  "install_help": "Méthode de la documentation de Serena : uv tool install -p 3.13 serena-agent (uv : https://docs.astral.sh/uv/ ; sous Windows, winget install --id=astral-sh.uv -e convient aussi). Mise à jour : uv tool upgrade serena-agent. Langages : .serena/project.yml (serena project create) ; ai-env doctor vérifie Angular et .NET."
+  "install_help": "Méthode de la documentation de Serena : uv tool install -p 3.13 serena-agent (uv : https://docs.astral.sh/uv/ ; sous Windows, winget install --id=astral-sh.uv -e convient aussi). Mise à jour : uv tool upgrade serena-agent. Sous Windows, uv utilise le magasin de certificats du système (UV_SYSTEM_CERTS, UV_NATIVE_TLS avant uv 0.11), nécessaire derrière un proxy d'entreprise qui inspecte le TLS. Langages : .serena/project.yml (serena project create) ; ai-env doctor vérifie Angular et .NET."
 }
