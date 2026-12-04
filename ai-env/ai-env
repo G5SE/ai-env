@@ -3195,24 +3195,34 @@ def cmd_doctor(ctx, args):
         alertes.append("la commande ai-env n'est pas dans le PATH : les assistants ne pourront pas l'appeler (relancer ai-env init)")
 
     print("\nHooks par événement (projet et utilisateur)")
-    sources = {"projet": ctx.chemin(".claude/settings.json"), "local": ctx.chemin(".claude/settings.local.json"),
-               "utilisateur": Path.home() / ".claude" / "settings.json"}
+    # (nom affiché, fichier, assistants qui le lisent) : les doublons se comptent par assistant, car le hook rtk de
+    # Claude Code (~/.claude/settings.json) et celui de Copilot CLI (~/.copilot/hooks) ne sont jamais lus ensemble
+    sources = [("projet", ctx.chemin(".claude/settings.json"), {"claude-code", "copilot"}),   # Copilot CLI le lit aussi
+               ("local", ctx.chemin(".claude/settings.local.json"), {"claude-code"}),
+               ("utilisateur", Path.home() / ".claude" / "settings.json", {"claude-code"})]
     for aid in cfg["agents"]:
         if aid != "claude-code" and FICHIERS_HOOKS.get(aid):
-            sources[aid] = ctx.chemin(FICHIERS_HOOKS[aid])
+            sources.append((aid, ctx.chemin(FICHIERS_HOOKS[aid]), {aid}))
     if "copilot" in cfg["agents"]:   # hooks utilisateur de Copilot CLI (rtk init -g --copilot)
-        for f in sorted((Path.home() / ".copilot" / "hooks").glob("*.json")):
-            sources[f"copilot utilisateur {f.stem}"] = f
-    par_evt = {}
-    for nom, f in sources.items():
+        for f in sorted((dossier_copilot() / "hooks").glob("*.json")):
+            sources.append((f"copilot utilisateur {f.stem}", f, {"copilot"}))
+    par_evt, shell_par_agent = {}, {}
+    for nom, f, lecteurs in sources:
         for evt, matchers in hooks_de(f).items():
             for m in matchers:
                 par_evt.setdefault(evt, []).append(f"{m} ({nom})")
+                # avant chaque outil, sur le shell : PreToolUse (Claude, Codex), preToolUse (Copilot, Cursor), BeforeTool (Gemini)
+                if evt.lower() in ("pretooluse", "beforetool") and (m == "*" or re.search(r"bash|shell", m, re.I)):
+                    for aid in lecteurs:
+                        shell_par_agent.setdefault(aid, []).append(f"{m} ({nom})")
     for evt, liste in sorted(par_evt.items()):
         print(f"  {evt:18} {len(liste)} : {', '.join(liste)}")
-        bash = [x for x in liste if "Bash" in x or x.startswith("*")]
-        if evt == "PreToolUse" and len(bash) > 1:
-            alertes.append("plusieurs hooks PreToolUse sur Bash : vérifier qu'un seul réécrit les commandes (rtk)")
+    for aid in cfg["agents"] or ["claude-code"]:
+        liste = shell_par_agent.get(aid, [])
+        if len(liste) > 1:
+            nom = {"copilot": "Copilot CLI"}.get(aid, AGENTS.get(aid, {}).get("nom", aid))
+            alertes.append(f"plusieurs hooks PreToolUse sur Bash pour {nom} ({', '.join(liste)}) : "
+                           "vérifier qu'un seul réécrit les commandes (rtk)")
     if not par_evt:
         print("  aucun dans les réglages (les hooks des plugins ne sont pas comptés)")
 

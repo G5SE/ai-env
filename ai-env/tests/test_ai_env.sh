@@ -164,7 +164,7 @@ run doctor > "$T/doc2.txt"; code=$?
 verifie "doctor : code 1 quand il y a des alertes" '[ $code -eq 1 ]'
 verifie "doctor : conflit signalé" 'grep -q "t-mcp et t-rival" "$T/doc2.txt"'
 verifie "doctor : secret versionné signalé" 'grep -q "semble contenir un secret" "$T/doc2.txt"'
-verifie "doctor : deux hooks Bash signalés" 'grep -q "plusieurs hooks PreToolUse sur Bash" "$T/doc2.txt"'
+verifie "doctor : deux hooks Bash lus par Claude Code signalés" 'grep -q "plusieurs hooks PreToolUse sur Bash pour Claude Code" "$T/doc2.txt"'
 verifie "doctor : trop d'instructions signalé" 'grep -q "lignes d.instructions" "$T/doc2.txt"'
 verifie "doctor : module disparu signalé" 'grep -q "t-binaire est dans .ai/config.yaml mais introuvable" "$T/doc2.txt"'
 
@@ -426,6 +426,19 @@ verifie "essai : création annoncée, rien d'écrit" 'grep -q "créer .serena/pr
 python3 "$AE" --dir "$P15" --catalog "$CATS" init --yes --profile minimal --agents claude-code < /dev/null > /dev/null
 python3 "$AE" --dir "$P15" --catalog "$CATS" --yes module install serena < /dev/null > "$T/sp4.txt"
 verifie "commande serena introuvable : commande à lancer plus tard, pas d'échec" 'grep -q "créer .serena/project.yml plus tard avec « serena project create --language python »" "$T/sp4.txt" && [ ! -e "$P15/.serena" ]'
+echo "doctor : hooks rtk de Claude Code et de Copilot CLI comptés par assistant"
+P17="$T/projet17"; mkdir -p "$P17"
+python3 "$AE" --dir "$P17" --catalog "$CATS" init --yes --profile minimal --agents claude-code,copilot < /dev/null > /dev/null
+mkdir -p "$HOME/.claude" "$HOME/.copilot/hooks"
+echo '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"}]}]}}' > "$HOME/.claude/settings.json"
+echo '{"version":1,"hooks":{"PreToolUse":[{"type":"command","command":"rtk hook copilot"}]}}' > "$HOME/.copilot/hooks/rtk-rewrite.json"
+python3 "$AE" --dir "$P17" --catalog "$CATS" doctor < /dev/null > "$T/h1.txt" 2>&1
+verifie "un hook rtk pour chacun : listés, pas additionnés" 'grep -q "Bash (utilisateur)" "$T/h1.txt" && grep -q "copilot utilisateur rtk-rewrite" "$T/h1.txt" && ! grep -q "plusieurs hooks PreToolUse" "$T/h1.txt"'
+echo '{"version":1,"hooks":{"preToolUse":[{"type":"command","bash":"autre-filtre"}]}}' > "$HOME/.copilot/hooks/autre.json"
+python3 "$AE" --dir "$P17" --catalog "$CATS" doctor < /dev/null > "$T/h2.txt" 2>&1
+verifie "deux hooks shell lus par Copilot CLI (PreToolUse et preToolUse) : signalés pour lui seul" 'grep -q "plusieurs hooks PreToolUse sur Bash pour Copilot CLI" "$T/h2.txt" && ! grep -q "sur Bash pour Claude Code" "$T/h2.txt"'
+rm -rf "$HOME/.copilot" "$HOME/.claude/settings.json"
+
 echo "Fins de ligne"
 P16="$T/projet16"; mkdir -p "$P16"; printf '# Projet\r\nRègle maison.\r\n' > "$P16/AGENTS.md"
 python3 "$AE" --dir "$P16" --catalog "$CATS" init --yes --profile minimal --agents claude-code < /dev/null > /dev/null
