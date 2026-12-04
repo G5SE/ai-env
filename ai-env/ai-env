@@ -3194,7 +3194,7 @@ def cmd_doctor(ctx, args):
     if not (chemin_cmd and dans_path):
         alertes.append("la commande ai-env n'est pas dans le PATH : les assistants ne pourront pas l'appeler (relancer ai-env init)")
 
-    print("\nHooks par événement (projet et utilisateur)")
+    print("\nHooks par événement (projet et utilisateur, assistants choisis)")
     # (nom affiché, fichier, assistants qui le lisent) : les doublons se comptent par assistant, car le hook rtk de
     # Claude Code (~/.claude/settings.json) et celui de Copilot CLI (~/.copilot/hooks) ne sont jamais lus ensemble
     sources = [("projet", ctx.chemin(".claude/settings.json"), {"claude-code", "copilot"}),   # Copilot CLI le lit aussi
@@ -3206,6 +3206,8 @@ def cmd_doctor(ctx, args):
     if "copilot" in cfg["agents"]:   # hooks utilisateur de Copilot CLI (rtk init -g --copilot)
         for f in sorted((dossier_copilot() / "hooks").glob("*.json")):
             sources.append((f"copilot utilisateur {f.stem}", f, {"copilot"}))
+    choisis = set(cfg["agents"] or ["claude-code"])
+    sources = [(nom, f, lecteurs & choisis) for nom, f, lecteurs in sources if lecteurs & choisis]   # assistants choisis seulement
     par_evt, shell_par_agent = {}, {}
     for nom, f, lecteurs in sources:
         for evt, matchers in hooks_de(f).items():
