@@ -229,7 +229,7 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 - **Mise à jour** : par les assistants, sur consigne d'`AGENTS.md` (`ai-env run --add`, signalé à l'utilisateur), et par l'utilisateur. Pas d'enregistrement automatique des commandes les plus lancées : il ferait entrer des commandes ponctuelles ou propres à une machine.
 - **Python** : `python` en tête de commande désigne le Python du `.venv` s'il existe, sinon celui d'ai-env (`python` n'existe pas toujours sous Windows, `python3` non plus).
 - **Reprise** : le Makefile posé par ai-env (reconnu à `.PHONY: test lint build coverage` et à son contenu) est converti, une ligne de recette par commande, puis supprimé. Tout autre Makefile est gardé.
-- **Permissions** : `ai-env run` seul (la liste) est autorisé par ai-env. Le module `permissions-base` autorise `ai-env run *` à la place de `make *`, et demande l'accord pour `ai-env run --add*` et `--remove*` (règles `ask`, prioritaires sur `allow` dans Claude Code) : sans elles, `--add` puis `run` lancerait n'importe quelle commande sans accord. Un projet déjà installé garde `Bash(make *)` dans ses réglages : à retirer à la main.
+- **Permissions** : `ai-env run` seul (la liste) est autorisé par ai-env. Le module `permissions-base` autorise `ai-env run *` à la place de `make *`, et demande l'accord pour `ai-env run --add*` et `--remove*` (règles `ask`, prioritaires sur `allow` dans Claude Code) : sans elles, `--add` puis `run` lancerait n'importe quelle commande sans accord. Dans un projet qui a le module, `context generate` (donc `update`) remplace `Bash(make *)` par ces permissions `ai-env run` une fois le Makefile supprimé ; il le garde si le projet a son propre Makefile.
 
 ## 10. Plus tard (hors 0.1)
 

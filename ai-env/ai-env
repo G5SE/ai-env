@@ -1046,6 +1046,20 @@ def makefile_ai_env(texte):
     return {k: v[0] if len(v) == 1 else v for k, v in res.items()}
 
 
+def migrer_permission_make(ctx, reglages, cfg):
+    """Bash(make *), posé par permissions-base avant ai-env run : remplacé par ses permissions ai-env run, sauf si
+    le projet a encore un Makefile. Les autres permissions du module ne sont pas reposées (retrait voulu gardé)."""
+    allow = (reglages.get("permissions") or {}).get("allow")
+    base = ctx.catalogue.get("permissions-base")
+    if (not isinstance(allow, list) or "Bash(make *)" not in allow or "permissions-base" not in cfg.get("modules", [])
+            or not base or ctx.chemin("Makefile").exists()):
+        return False
+    allow.remove("Bash(make *)")
+    perms = (base.get("reglages") or {}).get("permissions") or {}
+    fusionner(reglages, {"permissions": {k: [v for v in perms.get(k, []) if "ai-env run" in v] for k in ("allow", "ask")}})
+    return True
+
+
 def preparer_commandes(ctx):
     """Section « commands » de config.yaml : créée une fois (tests reconnus), ou reprise du Makefile d'une ancienne version."""
     texte = ctx.lire(CONFIG)
@@ -1287,6 +1301,9 @@ def generer_contexte(ctx, cfg):
         reglages = ctx.lire_json(".claude/settings.json")
         fusionner(reglages, {"permissions": {"allow": list(PERMISSIONS_AI_ENV)}})
         ctx.ecrire_json(".claude/settings.json", reglages, "autoriser ai-env memory search/propose et status pour Claude Code")
+        if migrer_permission_make(ctx, reglages, cfg):
+            ctx.ecrire_json(".claude/settings.json", reglages,
+                            "remplacer la permission Bash(make *) par Bash(ai-env run *) (plus de Makefile)")
         mode = mode_rappel(cfg)
         if mode == "non":
             reglages = ctx.lire_json(".claude/settings.json") if not ctx.essai else reglages
