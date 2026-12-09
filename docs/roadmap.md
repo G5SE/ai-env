@@ -73,7 +73,7 @@ Idée à valider après usage : elle sert surtout sur un projet existant, moins 
 
 ### Agents spécialisés
 
-L'agent relecteur Opus est complété par un agent relecteur de sécurité, lancé en phase Vérification. La couverture de tests n'est pas un agent : c'est une commande du Makefile (make coverage). On garde peu d'agents, car chaque description est chargée en contexte.
+L'agent relecteur Opus est complété par un agent relecteur de sécurité, lancé en phase Vérification. La couverture de tests n'est pas un agent : c'est une commande du projet (`ai-env run coverage`). On garde peu d'agents, car chaque description est chargée en contexte.
 
 ## Risques et mesure du gain
 

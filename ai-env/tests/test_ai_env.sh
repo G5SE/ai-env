@@ -84,8 +84,13 @@ verifie "CLAUDE.md : importe AGENTS.md, l'index et ses consignes ; texte d'origi
 verifie "consignes Claude : instructions de résumé" 'grep -q "Compact instructions" "$P/.ai/agents/claude-code.md"'
 verifie "codex : rien à générer, il lit AGENTS.md" '[ -f "$P/.ai/agents/codex.md" ] && [ ! -e "$P/.cursor" ] && [ ! -e "$P/GEMINI.md" ]'
 verifie "index de la mémoire créé" 'grep -q "mémoire vide" "$P/.ai/memory/index.md"'
-verifie "Makefile : make test reconnu (pytest), Python du projet" 'grep -q "\$(PYTHON) -m pytest -q" "$P/Makefile" && grep -q "^PYTHON ?=" "$P/Makefile"'
-verifie "AGENTS.md : seules les cibles configurées du Makefile sont citées" 'grep -q "Commandes du projet : \`make test\` (voir le Makefile)" "$P/AGENTS.md" && ! grep -q "make lint" "$P/AGENTS.md"'
+verifie "pas de Makefile ; ai-env run test reconnu (pytest) dans config.yaml" '[ ! -e "$P/Makefile" ] && grep -qx "  test: python -m pytest -q" "$P/.ai/config.yaml"'
+verifie "AGENTS.md : commandes du projet par ai-env run, consigne d'ajout" 'grep -q "Commandes du projet : \`ai-env run test\` (détail : \`ai-env run\`)" "$P/AGENTS.md" && grep -q "ai-env run --add <nom>" "$P/AGENTS.md" && ! grep -q "make " "$P/AGENTS.md"'
+verifie "ai-env run : liste les commandes" 'run run | grep -q "test *python -m pytest -q"'
+mkdir -p "$T/fauxpy/pytest"; : > "$T/fauxpy/pytest/__init__.py"
+printf 'import sys\nprint("faux pytest", sys.argv[1:])\n' > "$T/fauxpy/pytest/__main__.py"
+PYTHONPATH="$T/fauxpy" run run test -- -k un > "$T/run-test.txt" 2>&1; code=$?
+verifie_unix "ai-env run test : lance pytest, arguments après -- transmis" '[ $code -eq 0 ] && grep -q "> python -m pytest -q -k un" "$T/run-test.txt"'
 verifie ".gitignore : local, réglages locaux, dossier du module" 'grep -qx ".ai/local/" "$P/.gitignore" && grep -qx ".claude/settings.local.json" "$P/.gitignore" && grep -qx ".tbin/" "$P/.gitignore"'
 verifie "modules enregistrés (versionné) et configurés (machine)" '[ -f "$P/.ai/integrations/t-binaire.json" ] && json "$P/.ai/local/etat.json" "assert \"t-binaire\" in d[\"configure\"]"'
 
@@ -214,7 +219,7 @@ verifie "Serena écartée car CodeGraph est choisi" '! grep -q "^Serena" "$T/vra
 python3 "$AE" --dir "$P" update --dry-run > "$T/maj.txt" 2>&1
 verifie "update --dry-run : annonce la mise à jour sans rien faire" 'grep -q "git pull --ff-only" "$T/maj.txt"'
 
-echo "Copilot seul : pas de .claude/, configuration par assistant, Makefile unittest + frontend"
+echo "Copilot seul : pas de .claude/, configuration par assistant, commandes unittest + frontend"
 CATA="$T/catalogue-agents"; mkdir -p "$CATA"
 cat > "$CATA/agents.json" <<EOF
 {"id":"t-agents","name":"Par assistant","description":"d","type":"binaire","profiles":["minimal"],"question":"?",
@@ -231,7 +236,7 @@ python3 "$AE" --dir "$P9" --catalog "$CATA" init --yes --profile minimal --agent
 verifie "init sans Claude Code : code 0, pas de .claude/" '[ $code -eq 0 ] && [ ! -e "$P9/.claude" ] && ! grep -q "settings.local.json" "$P9/.gitignore"'
 verifie "MCP de projet écrit dans .mcp.json, sans approbation Claude" 'json "$P9/.mcp.json" "assert \"tm\" in d[\"mcpServers\"]"'
 verifie "configuration lancée pour Copilot seulement, Gemini signalé" '[ "$(cat "$P9/conf.txt" | tr -d " \r")" = "copilot" ] && grep -q "rien à configurer pour gemini" "$T/cop.txt"'
-verifie "Makefile : unittest avec le Python du projet, puis npm test du frontend sans surveillance" 'grep -q "^PYTHON ?=" "$P9/Makefile" && grep -q "\$(PYTHON) -m unittest" "$P9/Makefile" && grep -q "cd frontend && npm test -- --watch=false" "$P9/Makefile"'
+verifie "ai-env run test : unittest, puis npm test du frontend sans surveillance" 'grep -qx "  test: \[python -m unittest, cd frontend && npm test -- --watch=false\]" "$P9/.ai/config.yaml"'
 python3 "$AE" --dir "$P9" --catalog "$CATA" --yes module remove t-agents > /dev/null 2>&1
 verifie "retrait : annulation pour Copilot seulement" 'tail -1 "$P9/conf.txt" | grep -qx -- "-copilot *"'
 git -C "$P9" init -q && git -C "$P9" add -A && git -C "$P9" -c user.name=t -c user.email=t@exemple.invalid commit -qm init
@@ -390,13 +395,39 @@ COPILOT_HOME="$T/copilot-ailleurs" s13 doctor > "$T/u2.txt"
 verifie "COPILOT_HOME respecté" '! grep -q "graphe (codegraph)" "$T/u2.txt"'
 rm -f "$T/home/.claude.json" "$T/home/.copilot/mcp-config.json" "$T/home/.copilot/config.json"
 
-echo "AGENTS.md : cibles du Makefile"
-verifie "Makefile sans cible configurée : pas de ligne « Commandes du projet »" '! grep -q "Commandes du projet" "$P13/AGENTS.md"'
+echo "ai-env run : commandes du projet"
+verifie "aucune commande reconnue : AGENTS.md le dit et explique l'ajout" 'grep -q "Commandes du projet : aucune enregistrée" "$P13/AGENTS.md"'
+s13 run --add lint "ruff check . # style" > /dev/null
+verifie "--add : config.yaml (commentaire gardé dans la valeur) et AGENTS.md à jour" 'grep -q "^  lint: \"ruff check . # style\"" "$P13/.ai/config.yaml" && grep -q "Commandes du projet : \`ai-env run lint\`" "$P13/AGENTS.md"'
+s13 run --add serve "python -m http.server" --local > /dev/null
+verifie "--local : .ai/local/commands.yaml, pas dans AGENTS.md, listée" 'grep -qx "serve: python -m http.server" "$P13/.ai/local/commands.yaml" && ! grep -q "run serve" "$P13/AGENTS.md" && s13 run | grep -q "serve .*(cette machine)"'
+s13 run --add echoue "exit 3" > /dev/null; s13 run echoue > /dev/null 2>&1; code=$?
+verifie "code de sortie de la commande rendu" '[ $code -eq 3 ]'
+s13 run --add deux "[echo un > un.txt, exit 4, echo trois > trois.txt]" > /dev/null 2>&1
 python3 -c 'import sys
 f = sys.argv[1]; t = open(f).read()
-open(f, "w").write(t.replace("lint:\n\t@echo \"make lint : non configuré pour ce projet\" && exit 1", "lint:\n\truff check ."))' "$P13/Makefile"
+open(f, "w").write(t.replace("  deux: \"[echo un > un.txt, exit 4, echo trois > trois.txt]\"", "  deux: [echo un > un.txt, exit 4, echo trois > trois.txt]"))' "$P13/.ai/config.yaml"
+s13 run deux > /dev/null 2>&1; code=$?
+verifie "liste : lancée dans l'ordre depuis la racine, arrêt au premier échec" '[ $code -eq 4 ] && [ -f "$P13/un.txt" ] && [ ! -e "$P13/trois.txt" ]'
+s13 run inconnue > "$T/inc.txt" 2>&1; code=$?
+verifie "commande inconnue : erreur claire" '[ $code -eq 2 ] && grep -q "Commande inconnue : inconnue" "$T/inc.txt"'
+s13 run --remove echoue > /dev/null; s13 run --remove deux > /dev/null
+verifie "--remove : retirée" '! grep -q "echoue\|deux" "$P13/.ai/config.yaml"'
+
+echo "Ancien Makefile posé par ai-env : repris puis supprimé"
+python3 -c 'import re, sys
+f = sys.argv[1]; t = open(f).read()
+open(f, "w").write(re.sub(r"commands:.*\n(  .*\n)*", "", t))' "$P13/.ai/config.yaml"
+printf 'PYTHON ?= $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python3)\n\n.PHONY: test lint build coverage\n\ntest:\n\t$(PYTHON) -m pytest -q\n\tcd frontend && npm test\n\nlint:\n\truff check .\n\nbuild:\n\t@echo "make build : non configuré pour ce projet" && exit 1\n' > "$P13/Makefile"
+s13 context generate > "$T/mk.txt"
+verifie "commandes reprises, Makefile supprimé" '[ ! -e "$P13/Makefile" ] && grep -qx "  test: \[python -m pytest -q, cd frontend && npm test\]" "$P13/.ai/config.yaml" && grep -qx "  lint: ruff check ." "$P13/.ai/config.yaml" && ! grep -q "build:" "$P13/.ai/config.yaml"'
+python3 -c 'import re, sys
+f = sys.argv[1]; t = open(f).read()
+open(f, "w").write(re.sub(r"commands:.*\n(  .*\n)*", "", t))' "$P13/.ai/config.yaml"
+printf 'all: build\nbuild:\n\tgcc x.c\ntest:\n\t./lancer-tests\n' > "$P13/Makefile"
 s13 context generate > /dev/null
-verifie "lint configuré à la main : cité après context generate, test non configuré absent" 'grep -q "Commandes du projet : \`make lint\` (voir le Makefile)" "$P13/AGENTS.md" && ! grep -q "make test" "$P13/AGENTS.md"'
+verifie "Makefile du projet : gardé, ses cibles citées dans AGENTS.md" '[ -f "$P13/Makefile" ] && grep -q "Makefile : \`make test\`, \`make build\`" "$P13/AGENTS.md"'
+rm -f "$P13/Makefile" "$P13/un.txt"
 echo "Serena : .serena/project.yml créé à l'installation"
 SB="$T/serena-bin"; mkdir -p "$SB"
 cat > "$SB/serena.py" <<'PYEOF'

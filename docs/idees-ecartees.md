@@ -13,7 +13,7 @@ Ce registre évite de rediscuter des idées déjà tranchées. Chaque ligne dit 
 | Écrire « n'utilise pas ce MCP » dans le prompt | Retenue comme garde-fou | Oriente le comportement mais ne réduit pas le coût, les outils restent chargés | V1 |
 | Rattacher des MCP à des sous-agents | Reportée | Priorité baissée : la documentation indique que les définitions d'outils MCP sont chargées à la demande, seuls les noms entrent en contexte. Gain plus faible que prévu | V2 |
 | Profils MCP choisis avant de lancer la session | Écartée comme défaut | On ne sait pas encore ce qu'il faudra : on démarre léger, puis on active selon l'état du lot | n/a |
-| Skill ou base de données de commandes de test | Remplacée | Dépend trop de l'environnement ; un Makefile et une ligne dans CLAUDE.md suffisent, un agent Haiku le crée une fois | V1 |
+| Skill ou base de données de commandes de test | Remplacée | Dépend trop de l'environnement ; une section `commands` dans `.ai/config.yaml`, lancée par `ai-env run` et citée dans AGENTS.md, suffit (le Makefile d'origine ne marchait pas sous Windows) | V1 |
 | Skill pour des réponses succinctes | Écartée | Une ligne dans CLAUDE.md fait le même travail pour moins de contexte | n/a |
 | Intégrer Caveman | Reportée | Plus de maîtrise en refaisant les fonctionnalités utiles ; à revoir après mesures | V3 |
 | Détection automatique de la phase | Écartée | Elle se trompera souvent ; l'utilisateur déclare, le système suggère | n/a |
@@ -25,7 +25,7 @@ Ce registre évite de rediscuter des idées déjà tranchées. Chaque ligne dit 
 | Conserver le contexte des sessions | Écartée | Transcripts trop lourds et bruyants ; la section Reprise du résumé suffit | n/a |
 | Tenir à la main la liste des fichiers modifiés | Remplacée | Git la donne exactement ; script à la clôture avec une branche par lot | V1 |
 | Préfixe [lot-12] dans chaque message de commit | Remplacée | Peut être oublié ; une branche par lot est plus robuste | V1 |
-| Couverture de tests comme agent dédié | Remplacée | Une commande du Makefile suffit | V1 |
+| Couverture de tests comme agent dédié | Remplacée | Une commande du projet suffit (`ai-env run coverage`) | V1 |
 | Agent relecteur de sécurité | Reportée | Utile en phase Review, mais le nombre d'agents reste limité | V2 |
 | Cartographie automatique du projet | Reportée | Utile à la reprise ; générée une fois, régénérée à la demande | V2 |
 | Analyse d'impact d'un lot | Reportée | Idée à valider après usage, surtout utile sur un projet existant ; s'appuie sur la cartographie | V2 |

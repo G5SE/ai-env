@@ -44,7 +44,7 @@ PROFILS = ["minimal", "solo", "team"]
 CHAMPS_EN = {"titre": "title", "categorie": "category", "statut": "status", "verifie": "verified",
              "fichiers": "files", "remplace": "replaces", "raison_refus": "rejection_reason"}
 STATUTS_EN = {"actif": "active", "perime": "superseded", "archive": "archived"}
-CONFIG_EN = {"projet": "project", "profil": "profile", "rappel_memoire": "stop_reminder",
+CONFIG_EN = {"projet": "project", "profil": "profile", "rappel_memoire": "stop_reminder", "commandes": "commands",
              "proteger_memoire": "protect_memory", "verifier_commit": "check_commit"}
 INDEX_EN = {"max_lignes": "max_lines"}
 VALIDATION_EN = {"humain": "human"}
@@ -118,7 +118,7 @@ AGENTS = {
 # Programmes cherchés pour proposer par défaut les assistants installés sur la machine
 PROGRAMMES_AGENTS = {"claude-code": ("claude",), "codex": ("codex",), "cursor": ("cursor", "cursor-agent"),
                      "copilot": ("copilot",), "gemini": ("gemini",)}
-PERMISSIONS_AI_ENV = ["Bash(ai-env memory search*)", "Bash(ai-env memory propose*)", "Bash(ai-env status*)"]
+PERMISSIONS_AI_ENV = ["Bash(ai-env memory search*)", "Bash(ai-env memory propose*)", "Bash(ai-env status*)", "Bash(ai-env run)"]
 
 SECRETS = [
     ("affectation de secret", r"(?i)\b(api[_-]?key|token|secret|password|passwd|mot de passe|pwd)\b\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
@@ -581,6 +581,8 @@ class Contexte:
         cfg.setdefault("modules", [])
         cfg.setdefault("validation", {})
         cfg.setdefault("index", {})
+        if not isinstance(cfg.get("commandes"), dict):
+            cfg["commandes"] = {}
         return cfg
 
     def maj_config(self, cle, valeur):
@@ -913,7 +915,8 @@ def modele(nom):
     return lire_texte((ICI / "templates" / nom))
 
 
-PYTHON_MAKE = "PYTHON ?= $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python3)\n\n"
+COMMANDES_LOCALES = ".ai/local/commands.yaml"   # commandes propres à la machine, ignorées par Git
+COMMENTAIRE_COMMANDES = "# ai-env run <nom> : une commande, ou une liste [a, b] lancée dans l'ordre, depuis la racine du projet"
 
 
 def test_npm(pj):
@@ -951,7 +954,7 @@ def style_unittest(d):
 
 
 def commandes_tests(d):
-    """Commandes de make test : celle du projet, puis celles des sous-projets npm (frontend/…) d'un projet d'une autre pile."""
+    """Commandes de « ai-env run test » : celle du projet, puis celles des sous-projets npm (frontend/…) d'un projet d'une autre pile."""
     racine = test_npm(d / "package.json") if (d / "package.json").exists() else None
     if racine:
         return [racine]
@@ -963,7 +966,7 @@ def commandes_tests(d):
     else:
         py = any((d / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))
         if py or any(d.glob("test_*.py")) or any(d.glob("tests/test_*.py")) or any(d.glob("*/test_*.py")):
-            cmds.append("$(PYTHON) -m unittest" if style_unittest(d) else "$(PYTHON) -m pytest -q")
+            cmds.append("python -m unittest" if style_unittest(d) else "python -m pytest -q")
     if cmds:
         for pj in sorted(d.glob("*/package.json")):
             sous = test_npm(pj)
@@ -972,27 +975,98 @@ def commandes_tests(d):
     return cmds
 
 
-def creer_makefile(ctx):
-    if ctx.chemin("Makefile").exists():
-        return
-    cmds = commandes_tests(ctx.dossier)
-    test = "\n\t".join(cmds) or '@echo "make test : non configuré pour ce projet" && exit 1'
-    contenu = modele("Makefile").replace("{test}", test)
-    if "$(PYTHON)" in test:
-        contenu = PYTHON_MAKE + contenu
-    ctx.ecrire("Makefile", contenu, f"créer Makefile (make test : {' ; '.join(cmds)})" if cmds else "créer Makefile (cibles à remplir)")
+def maj_section_yaml(texte, section, valeurs):
+    """Remplace la section « section: » de premier niveau et ses lignes indentées, ou l'ajoute à la fin ; le reste est gardé."""
+    lignes, i = texte.splitlines(), None
+    for n, l in enumerate(lignes):
+        if re.match(rf"{re.escape(section)}\s*:", l):
+            i = n
+            break
+    tete = f"{section}:"
+    if i is None:
+        bloc = [f"{tete}{' ' * max(1, 28 - len(tete))}{COMMENTAIRE_COMMANDES}"] if section == "commands" else [tete]
+        debut, fin = len(lignes), len(lignes)
+    else:
+        bloc = [tete + lignes[i][len(_sans_commentaire(lignes[i])):]]
+        debut, fin = i, i + 1
+        while fin < len(lignes) and (lignes[fin].startswith((" ", "\t")) or not lignes[fin].strip()):
+            fin += 1
+        while fin > i + 1 and not lignes[fin - 1].strip():   # lignes vides finales : laissées à la suite
+            fin -= 1
+    bloc += [f"  {cle}: {yaml_valeur(v)}" for cle, v in valeurs.items()]
+    return "\n".join(lignes[:debut] + bloc + lignes[fin:]) + "\n"
+
+
+def python_du_projet(d):
+    """Python du projet (.venv) s'il existe, sinon celui qui lance ai-env : « python » n'existe pas partout."""
+    for rel in (".venv/Scripts/python.exe", ".venv/bin/python", "venv/Scripts/python.exe", "venv/bin/python"):
+        if (d / rel).exists():
+            return str(d / rel)
+    return sys.executable
+
+
+def liste_commandes(valeur):
+    return [str(c) for c in valeur] if isinstance(valeur, list) else [str(valeur)]
+
+
+def outils_manquants(d, cmds):
     manquants = []
     for cmd in cmds:
-        outil = cmd.split("&& ")[-1].split()[0]
-        if outil == "$(PYTHON)":
-            if "pytest" in cmd and subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode != 0:
+        mots = cmd.split("&& ")[-1].split()
+        outil = mots[0] if mots else ""
+        if outil in ("python", "python3"):
+            if "pytest" in cmd and subprocess.run([python_du_projet(d), "-m", "pytest", "--version"], capture_output=True).returncode != 0:
                 manquants.append("pytest")
-        elif not shutil.which(outil):
+        elif outil and not shutil.which(outil):
             manquants.append(outil)
-    if cmds and not shutil.which("make"):
-        manquants.append("make")
-    for outil in dict.fromkeys(manquants):
-        ctx.dire(f"  ! {outil} n'est pas installé sur cette machine : make test échouera tant qu'il manque")
+    return list(dict.fromkeys(manquants))
+
+
+def makefile_ai_env(texte):
+    """Commandes d'un Makefile posé par ai-env (avant ai-env run), ou None s'il contient autre chose : il est alors gardé.
+    Chaque ligne de recette devient une commande, lancée depuis la racine comme le faisait make."""
+    if not re.match(r"(PYTHON \?=[^\n]*\n\s*)?\.PHONY: test lint build coverage\s*\n", texte):
+        return None
+    res, cible = {}, None
+    for l in texte.splitlines():
+        if not l.strip() or l.startswith(("PYTHON ?=", ".PHONY:", "#")):
+            continue
+        m = re.fullmatch(r"(test|lint|build|coverage):\s*", l)
+        if m:
+            cible = m.group(1)
+            continue
+        if not l.startswith("\t") or cible is None:
+            return None
+        cmd = l.strip().lstrip("@").replace("$(PYTHON)", "python")
+        if "non configuré" in cmd:
+            continue
+        if "$" in cmd:
+            return None
+        res.setdefault(cible, []).append(cmd)
+    return {k: v[0] if len(v) == 1 else v for k, v in res.items()}
+
+
+def preparer_commandes(ctx):
+    """Section « commands » de config.yaml : créée une fois (tests reconnus), ou reprise du Makefile d'une ancienne version."""
+    texte = ctx.lire(CONFIG)
+    if not texte or "commands" in lire_yaml(texte, CONFIG):
+        return
+    makefile = ctx.lire("Makefile") if ctx.chemin("Makefile").exists() else None
+    repris = makefile_ai_env(makefile) if makefile is not None else None
+    if repris is not None:
+        ctx.ecrire(CONFIG, maj_section_yaml(texte, "commands", repris), f"reprendre les commandes du Makefile dans {CONFIG}")
+        ctx.action("supprimer le Makefile posé par ai-env (remplacé par ai-env run)")
+        ctx.supprimer("Makefile")
+        return
+    cmds = commandes_tests(ctx.dossier)
+    valeurs = {"test": cmds[0] if len(cmds) == 1 else cmds} if cmds else {}
+    ctx.ecrire(CONFIG, maj_section_yaml(texte, "commands", valeurs),
+               f"commandes du projet dans {CONFIG} (ai-env run test : {' ; '.join(cmds)})" if cmds
+               else f"section commands dans {CONFIG} (à remplir : ai-env run --add)")
+    if makefile is not None:
+        ctx.dire("  i Makefile du projet gardé : ai-env ne le modifie pas")
+    for outil in outils_manquants(ctx.dossier, cmds):
+        ctx.dire(f"  ! {outil} n'est pas installé sur cette machine : ai-env run test échouera tant qu'il manque")
 
 
 def creer_arborescence(ctx):
@@ -1157,15 +1231,22 @@ def cibles_make(texte):
     return res
 
 
-def ligne_commandes(ctx):
+def ligne_commandes(ctx, cfg):
+    noms = list(commandes_partagees(cfg))
     cibles = cibles_make(ctx.lire("Makefile")) if ctx.chemin("Makefile").exists() else []
-    if not cibles:
-        return ""
-    return f"- Commandes du projet : {', '.join(f'`make {c}`' for c in cibles)} (voir le Makefile).\n"
+    if noms:
+        texte = f"- Commandes du projet : {', '.join(f'`ai-env run {n}`' for n in noms)} (détail : `ai-env run`)"
+    else:
+        texte = "- Commandes du projet : aucune enregistrée pour l'instant"
+    if cibles:
+        texte += f" ; Makefile : {', '.join(f'`make {c}`' for c in cibles)}"
+    return (texte + ".\n"
+            "  Quand tu trouves ou utilises une commande utile qui n'y est pas (test, lint, build, lancement…), l'enregistrer : "
+            "`ai-env run --add <nom> \"<commande>\"` (`--local` si elle ne vaut que pour cette machine), et le signaler.\n")
 
 
 def ecrire_bloc_agents(ctx, cfg):
-    texte = modele("AGENTS.md").replace("{commandes}", ligne_commandes(ctx)).strip()
+    texte = modele("AGENTS.md").replace("{commandes}", ligne_commandes(ctx, cfg)).strip()
     modules = consignes_modules(ctx, cfg)
     if modules:
         texte += "\n\n### Outils installés par ai-env\n" + "\n".join(modules)
@@ -1176,6 +1257,8 @@ def ecrire_bloc_agents(ctx, cfg):
 def generer_contexte(ctx, cfg):
     """Bloc ai-env d'AGENTS.md, fichiers propres à chaque assistant, index de la mémoire."""
     migrer_noms(ctx)
+    preparer_commandes(ctx)
+    cfg = dict(cfg, commandes=ctx.config().get("commandes", {}))
     ecrire_bloc_agents(ctx, cfg)
     for aid in cfg.get("agents", []):
         a = AGENTS.get(aid)
@@ -1564,7 +1647,6 @@ def cmd_init(ctx, args):
         retirer_assistant(ctx, aid, cfg)
     cfg = ctx.config()
     cfg["agents"], cfg["profil"] = agents, profil
-    creer_makefile(ctx)
     ajouter_gitignore(ctx, [".ai/local/"] + ([".claude/settings.local.json"] if avec_claude(agents) else []))
     importer_architecture(ctx)
     generer_contexte(ctx, cfg)
@@ -1587,7 +1669,7 @@ def cmd_init(ctx, args):
                 modules.append(oid)
     ecrire_etat_local(ctx, local)
     ctx.maj_config("modules", modules)
-    ecrire_bloc_agents(ctx, dict(cfg, modules=modules))
+    ecrire_bloc_agents(ctx, dict(cfg, modules=modules, commandes=ctx.config()["commandes"]))
     raccourci_commande(ctx)
     resume(ctx, profil, modules)
 
@@ -2208,6 +2290,86 @@ def cmd_memory_archive(ctx, args):
 
 
 # --- commandes : contexte, statut, mise à jour, synchronisation -----------------------------------
+def commandes_partagees(cfg):
+    return {k: v for k, v in (cfg.get("commandes") or {}).items() if v not in (None, "", [])}
+
+
+def commandes_locales(ctx):
+    texte = ctx.lire(COMMANDES_LOCALES) if ctx.chemin(COMMANDES_LOCALES).exists() else ""
+    return {k: v for k, v in lire_yaml(texte, COMMANDES_LOCALES).items() if v not in (None, "", [])} if texte else {}
+
+
+def commande_shell(d, cmd):
+    """« python » en tête : Python du projet (.venv) ou celui d'ai-env, pour que la même ligne marche sous Windows et Linux."""
+    mots = cmd.split(None, 1)
+    if mots and mots[0] in ("python", "python3"):
+        exe = python_du_projet(d)
+        exe = f'"{exe}"' if " " in exe else exe
+        return exe + (" " + mots[1] if len(mots) > 1 else "")
+    return cmd
+
+
+def cmd_run(ctx, args):
+    if not ctx.chemin(CONFIG).exists():
+        raise Erreur(f"{CONFIG} absent : lancer d'abord ai-env init.")
+    if args.ajouter or args.retirer:
+        nom = args.ajouter[0] if args.ajouter else args.retirer
+        if not re.fullmatch(r"[A-Za-z_][\w-]*", nom):
+            raise Erreur(f"Nom de commande invalide : {nom} (lettres, chiffres, - et _)")
+        rel = COMMANDES_LOCALES if args.local else CONFIG
+        texte = ctx.lire(rel) if ctx.chemin(rel).exists() else ""
+        actuelles = lire_yaml(texte, rel) if texte else {}
+        if not args.local:
+            actuelles = actuelles.get("commands") if isinstance(actuelles.get("commands"), dict) else {}
+        if args.retirer:
+            if nom not in actuelles:
+                raise Erreur(f"Commande inconnue dans {rel} : {nom}")
+            actuelles.pop(nom)
+            quoi = f"retirer la commande {nom} de {rel}"
+        else:
+            actuelles[nom] = args.ajouter[1]
+            quoi = f"commande {nom} dans {rel} : {args.ajouter[1]}"
+        if args.local:
+            nouveau = "".join(f"{k}: {yaml_valeur(v)}\n" for k, v in actuelles.items())
+            nouveau = "# Commandes propres à cette machine (ai-env run), ignorées par Git.\n" + nouveau
+        else:
+            nouveau = maj_section_yaml(migrer_config_texte(texte), "commands", actuelles)
+        lire_yaml(nouveau, rel)   # le fichier doit rester lisible
+        ctx.ecrire(rel, nouveau, quoi)
+        if not args.local:
+            ecrire_bloc_agents(ctx, ctx.config())
+        return 0
+
+    partagees, locales = commandes_partagees(ctx.config()), commandes_locales(ctx)
+    toutes = {**partagees, **locales}
+    if not args.nom:
+        if not toutes:
+            print("Aucune commande enregistrée. Ajouter : ai-env run --add <nom> \"<commande>\"")
+            return 0
+        print("Commandes du projet (ai-env run <nom>) :")
+        for nom, v in toutes.items():
+            origine = "  (cette machine)" if nom in locales else ""
+            print(f"  {nom:<12} {' ; '.join(liste_commandes(v))}{origine}")
+        return 0
+    if args.nom not in toutes:
+        connues = ", ".join(toutes) or "aucune"
+        raise Erreur(f"Commande inconnue : {args.nom} (connues : {connues}). Ajouter : ai-env run --add {args.nom} \"<commande>\"")
+    cmds = liste_commandes(toutes[args.nom])
+    if args.extra:
+        if len(cmds) > 1:
+            raise Erreur(f"{args.nom} lance plusieurs commandes : arguments supplémentaires impossibles")
+        sup = subprocess.list2cmdline(args.extra) if os.name == "nt" else shlex.join(args.extra)
+        cmds = [cmds[0] + " " + sup]
+    for cmd in cmds:
+        print(f"> {cmd}", flush=True)
+        if ctx.essai:
+            continue
+        code = subprocess.run(commande_shell(ctx.dossier, cmd), shell=True, cwd=ctx.dossier).returncode
+        if code != 0:
+            return code
+    return 0
+
+
 def cmd_context_generate(ctx, args):
     if not ctx.chemin(CONFIG).exists():
         raise Erreur(f"{CONFIG} absent : lancer d'abord ai-env init.")
@@ -3336,6 +3498,15 @@ def main(argv=None):
     m.add_parser("install", parents=[commun], help="installer un module").add_argument("nom", metavar="name")
     m.add_parser("remove", parents=[commun], help="retirer un module du projet").add_argument("nom", metavar="name")
 
+    ru = s.add_parser("run", parents=[commun], help="lancer une commande du projet (sans argument : la liste)",
+                      description="Commandes du projet, dans .ai/config.yaml (commands) et .ai/local/commands.yaml. "
+                                  "Arguments à transmettre après -- : ai-env run test -- -k nom")
+    ru.add_argument("nom", nargs="?", metavar="name")
+    ru.add_argument("extra", nargs="*", metavar="args", help="ajoutés à la commande (après --)")
+    ru.add_argument("--add", dest="ajouter", nargs=2, metavar=("NAME", "COMMAND"), help="enregistrer ou remplacer une commande")
+    ru.add_argument("--remove", dest="retirer", metavar="NAME", help="retirer une commande")
+    ru.add_argument("--local", action="store_true", help="avec --add ou --remove : commandes propres à cette machine (.ai/local/)")
+
     c = s.add_parser("context", parents=[commun], help="instructions des assistants").add_subparsers(dest="action", metavar="action", required=True)
     c.add_parser("generate", parents=[commun], help="régénérer AGENTS.md, fichiers des assistants et index")
 
@@ -3385,7 +3556,7 @@ def main(argv=None):
         raise Erreur(f"Dossier introuvable : {ctx.dossier}")
     table = {
         ("init", None): cmd_init, ("doctor", None): cmd_doctor, ("status", None): cmd_status,
-        ("update", None): cmd_update, ("sync", None): cmd_sync,
+        ("update", None): cmd_update, ("sync", None): cmd_sync, ("run", None): cmd_run,
         ("module", "list"): cmd_module_list, ("module", "install"): cmd_module_install, ("module", "remove"): cmd_module_remove,
         ("context", "generate"): cmd_context_generate, ("hook", "stop"): cmd_hook_stop,
         ("hook", "pretool"): cmd_hook_pretool, ("hook", "pre-commit"): cmd_hook_precommit,
