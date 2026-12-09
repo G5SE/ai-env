@@ -419,13 +419,25 @@ python3 -c 'import re, sys
 f = sys.argv[1]; t = open(f).read()
 open(f, "w").write(re.sub(r"commands:.*\n(  .*\n)*", "", t))' "$P13/.ai/config.yaml"
 printf 'PYTHON ?= $(firstword $(wildcard .venv/Scripts/python.exe .venv/bin/python) python3)\n\n.PHONY: test lint build coverage\n\ntest:\n\t$(PYTHON) -m pytest -q\n\tcd frontend && npm test\n\nlint:\n\truff check .\n\nbuild:\n\t@echo "make build : non configuré pour ce projet" && exit 1\n' > "$P13/Makefile"
+cp "$ICI/catalog/permissions-base.json" "$CATS/"
+python3 -c 'import json, re, sys
+f = sys.argv[1]; t = open(f).read()
+open(f, "w").write(re.sub(r"^modules: \[", "modules: [permissions-base, ", t, flags=re.M))
+s = sys.argv[2]; d = json.load(open(s))
+d.setdefault("permissions", {}).setdefault("allow", []).append("Bash(make *)")
+json.dump(d, open(s, "w"), indent=2)' "$P13/.ai/config.yaml" "$P13/.claude/settings.json"
 s13 context generate > "$T/mk.txt"
+verifie "Bash(make *) remplacé par ai-env run *, accord demandé pour --add et --remove" 'json "$P13/.claude/settings.json" "p=d[\"permissions\"]; assert \"Bash(make *)\" not in p[\"allow\"] and \"Bash(ai-env run *)\" in p[\"allow\"]; assert p[\"ask\"]==[\"Bash(ai-env run --add*)\",\"Bash(ai-env run --remove*)\"]; assert \"Bash(git status*)\" not in p[\"allow\"]"'
 verifie "commandes reprises, Makefile supprimé" '[ ! -e "$P13/Makefile" ] && grep -qx "  test: \[python -m pytest -q, cd frontend && npm test\]" "$P13/.ai/config.yaml" && grep -qx "  lint: ruff check ." "$P13/.ai/config.yaml" && ! grep -q "build:" "$P13/.ai/config.yaml"'
 python3 -c 'import re, sys
 f = sys.argv[1]; t = open(f).read()
 open(f, "w").write(re.sub(r"commands:.*\n(  .*\n)*", "", t))' "$P13/.ai/config.yaml"
 printf 'all: build\nbuild:\n\tgcc x.c\ntest:\n\t./lancer-tests\n' > "$P13/Makefile"
 s13 context generate > /dev/null
+python3 -c 'import json, sys
+s = sys.argv[1]; d = json.load(open(s)); d["permissions"]["allow"].append("Bash(make *)"); json.dump(d, open(s, "w"), indent=2)' "$P13/.claude/settings.json"
+s13 context generate > /dev/null
+verifie "Makefile du projet : Bash(make *) gardé" 'json "$P13/.claude/settings.json" "assert \"Bash(make *)\" in d[\"permissions\"][\"allow\"]"'
 verifie "Makefile du projet : gardé, ses cibles citées dans AGENTS.md" '[ -f "$P13/Makefile" ] && grep -q "Makefile : \`make test\`, \`make build\`" "$P13/AGENTS.md"'
 rm -f "$P13/Makefile" "$P13/un.txt"
 echo "Serena : .serena/project.yml créé à l'installation"

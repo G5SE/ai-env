@@ -11,7 +11,7 @@ Les tâches de l'utilisateur sont courtes (2 h au plus) : le système de lots et
 - `docs/architecture.md` est remplacé par `.ai/memory/architecture/`.
 - Suite : essai sur un vrai projet (BIND9) avec deux assistants ; puis hook de début de session (celui de fin de session est fait). Le serveur MCP de la mémoire est écarté (2026-12-03, voir `docs/idees-ecartees.md`).
 - 2026-12-03 : assistants utilisés, Claude Code et Copilot CLI. Codex, Cursor et Gemini CLI sont gelés : support existant gardé, rien de nouveau. Prochaine étape : essai réel de Copilot CLI (hooks, protection de la mémoire sous PowerShell, serveurs MCP).
-- 2026-12-09 : `ai-env run` remplace le Makefile. À faire quand les projets existants (BIND9 compris) seront passés par `ai-env update` : retirer la reprise de l'ancien Makefile (`makefile_ai_env`, `preparer_commandes`) et son test.
+- 2026-12-09 : `ai-env run` remplace le Makefile. À faire quand les projets existants (BIND9 compris) seront passés par `ai-env update` : retirer la reprise de l'ancien Makefile (`makefile_ai_env`, `preparer_commandes`), le remplacement de `Bash(make *)` (`migrer_permission_make`) et leurs tests.
 
 ## Décision du 2026-11-22 : deux projets, un dépôt
 
