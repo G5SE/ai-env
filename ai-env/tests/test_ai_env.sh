@@ -27,7 +27,7 @@ json() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); $2" "$1"; 
 CAT="$T/catalogue"; mkdir -p "$CAT"
 cat > "$CAT/a-reglage.json" <<EOF
 {"id":"t-reglage","name":"Réglage","description":"d","type":"reglage","order":1,"profiles":["minimal","solo"],"question":"?",
- "settings":{"permissions":{"allow":["Bash(make *)"],"deny":["Read(./.env)"]}}}
+ "settings":{"permissions":{"allow":["Bash(ai-env run *)"],"deny":["Read(./.env)"]}}}
 EOF
 cat > "$CAT/b-binaire.json" <<EOF
 {"id":"t-binaire","name":"Binaire","description":"d","type":"binaire","order":2,"profiles":["solo"],"question":"?",
@@ -45,7 +45,7 @@ cat > "$CAT/d-rival.json" <<EOF
 EOF
 cat > "$CAT/e-plugin.json" <<EOF
 {"id":"t-plugin","name":"Plugin","description":"d","type":"plugin","order":5,"profiles":[],"question":"?",
- "settings":{"permissions":{"allow":["Bash(make *)","Bash(plugin *)"]}},
+ "settings":{"permissions":{"allow":["Bash(ai-env run *)","Bash(plugin *)"]}},
  "plugin":{"name":"flow","marketplace":"flow-outils","source":{"source":"github","repo":"G5SE/flow"}}}
 EOF
 cat > "$CAT/f-local.json" <<EOF
@@ -74,7 +74,7 @@ verifie "arborescence .ai/ créée" 'for d in memory/architecture memory/decisio
 verifie "config.yaml : profil, assistants et modules" 'grep -qx "profile: solo" "$P/.ai/config.yaml" && grep -q "^agents: \[claude-code, codex\] " "$P/.ai/config.yaml" && grep -qx "modules: \[t-reglage, t-binaire, t-mcp\]" "$P/.ai/config.yaml"'
 verifie "binaire installé puis configuré" '[ -f "$T/bin-installe" ] && grep -q configure "$P/cfg.txt"'
 verifie "télémétrie signalée puis désactivée" 'grep -q "Télémétrie : statistiques factices" "$T/run1.txt" && grep -q coupee "$P/tel.txt"'
-verifie "réglages existants gardés" 'json "$P/.claude/settings.json" "assert d[\"model\"]==\"sonnet\"; a=d[\"permissions\"][\"allow\"]; assert \"Bash(npm test)\" in a and \"Bash(make *)\" in a and \"Bash(ai-env memory search*)\" in a; assert \"Read(./.env)\" in d[\"permissions\"][\"deny\"]"'
+verifie "réglages existants gardés" 'json "$P/.claude/settings.json" "assert d[\"model\"]==\"sonnet\"; a=d[\"permissions\"][\"allow\"]; assert \"Bash(npm test)\" in a and \"Bash(ai-env run *)\" in a and \"Bash(ai-env memory search*)\" in a; assert \"Read(./.env)\" in d[\"permissions\"][\"deny\"]"'
 verifie "MCP projet écrit et approuvé" 'json "$P/.mcp.json" "assert \"tmcp\" in d[\"mcpServers\"]" && json "$P/.claude/settings.json" "assert d[\"enabledMcpjsonServers\"]==[\"tmcp\"]"'
 verifie "module en conflit écarté" '! grep -q trival "$P/.mcp.json" && grep -q "incompatible avec t-mcp" "$T/run1.txt"'
 verifie "module au choix non installé par défaut" '! grep -q enabledPlugins "$P/.claude/settings.json"'
@@ -135,7 +135,7 @@ verifie "list montre les installés et les autres" 'grep -q "t-mcp.*installé" "
 echo "module remove"
 run --yes module remove t-plugin > "$T/rm1.txt"; code=$?
 verifie "plugin retiré : activation, marketplace, permission propre" '[ $code -eq 0 ] && json "$P/.claude/settings.json" "assert \"enabledPlugins\" not in d and \"extraKnownMarketplaces\" not in d; a=d[\"permissions\"][\"allow\"]; assert \"Bash(plugin *)\" not in a"'
-verifie "permission partagée avec un autre module gardée" 'json "$P/.claude/settings.json" "assert \"Bash(make *)\" in d[\"permissions\"][\"allow\"]"'
+verifie "permission partagée avec un autre module gardée" 'json "$P/.claude/settings.json" "assert \"Bash(ai-env run *)\" in d[\"permissions\"][\"allow\"]"'
 verifie "retiré de config.yaml et de .ai/integrations" '! grep -q "t-plugin" "$P/.ai/config.yaml" && [ ! -f "$P/.ai/integrations/t-plugin.json" ]'
 cp -r "$P" "$T/projet-sauve"
 run --yes module remove t-binaire > "$T/rm2.txt"
