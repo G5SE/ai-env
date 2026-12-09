@@ -46,11 +46,10 @@ mon-projet/
 ├── AGENTS.md                       instructions communes à tous les assistants
 ├── CLAUDE.md                       Claude Code : importe AGENTS.md, l'index et ses consignes
 ├── GEMINI.md                       Gemini CLI : renvoie à AGENTS.md
-├── Makefile                        créé par ai-env ; make test rempli si l'outil de test est reconnu
 ├── .gitignore                      complété : .ai/local/, réglages propres à la machine
 │
 ├── .ai/                            le cœur d'ai-env
-│   ├── config.yaml                 réglages du projet
+│   ├── config.yaml                 réglages du projet et commandes (ai-env run)
 │   ├── memory/                     les connaissances validées
 │   │   ├── index.md                généré : une ligne par connaissance
 │   │   ├── architecture/           comment le projet est construit
@@ -111,6 +110,7 @@ Le résultat est un petit fichier lisible, par exemple `.ai/memory/decisions/dec
 | `ai-env init` | prépare le projet |
 | `ai-env doctor` | bilan complet ; code 1 s'il y a une alerte |
 | `ai-env status` | résumé : assistants, modules, mémoire, propositions en attente |
+| `ai-env run <nom>` | lance une commande du projet (`test`, `lint`…), sous Linux comme sous Windows ; sans nom, la liste ; `--add <nom> "<commande>"` pour en enregistrer une |
 | `ai-env memory propose` | propose une connaissance |
 | `ai-env memory review` | relecture humaine ; `--accept ID --replaces ANCIEN` sans terminal ; `--stale` pour celles dont un fichier cité a changé |
 | `ai-env memory search "<mots>"` | cherche dans la mémoire, les propositions et les refus |

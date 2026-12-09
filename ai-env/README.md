@@ -24,6 +24,7 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis instal
 | `ai-env status` | résumé : assistants, modules, connaissances, propositions en attente |
 | `ai-env update` | met à jour ai-env (`git pull` de ce dépôt), puis régénère instructions et index |
 | `ai-env module list` / `install <nom>` / `remove <nom>` | catalogue des modules ; ajout ; retrait du projet (réglages, serveur MCP, plugin, configuration de la machine) |
+| `ai-env run <nom>` | lance une commande du projet depuis sa racine et rend son code de sortie ; arguments à transmettre après `--` (`ai-env run test -- -k zone`). Sans nom : la liste. `--add <nom> "<commande>"` / `--remove <nom>` pour la tenir à jour, `--local` pour une commande propre à la machine |
 | `ai-env context generate` | régénère le bloc d'`AGENTS.md`, les fichiers de chaque assistant et l'index |
 | `ai-env memory search "<mots>"` / `--tag <étiquette>` | cherche dans la mémoire, les propositions et les refus, par mots ou par étiquette |
 | `ai-env memory propose` | propose une connaissance (options, ou questions dans un terminal) |
@@ -35,6 +36,21 @@ python3 /chemin/vers/ai-env/ai-env/ai-env init           # questions puis instal
 | `ai-env hook stop` / `pretool` / `pre-commit` | appelés par les hooks des assistants et de Git : rappel de fin de session, protection et vérification de la mémoire |
 
 Options communes : `--dir`, `--yes` (réponses par défaut), `--dry-run` (ne change rien ; sans terminal, réponses par défaut), `--catalog`. Pour `init` : `--profile minimal|solo|team`, `--agents claude-code,codex,…` (ou `tous`). Pour `memory propose` : `--category`, `--title`, `--source`, `--text`, `--files`, `--tags`, `--replaces`, `--agent`.
+
+**Commandes du projet** (`ai-env run`) : elles remplacent le Makefile, que `make` rendait inutilisable sous Windows. Elles sont dans la section `commands` de `.ai/config.yaml` (versionnée), et celles propres à une machine dans `.ai/local/commands.yaml` (ignoré par Git, prioritaire) :
+
+```yaml
+commands:
+  test: [python -m pytest -q, cd frontend && npm test -- --watch=false]   # liste : lancée dans l'ordre, arrêt au premier échec
+  lint: ruff check .
+```
+
+- Chaque commande est lancée depuis la racine du projet par le shell du système (`sh` sous Linux, `cmd` sous Windows) : écrire des commandes valables dans les deux (`&&` l'est).
+- `python` ou `python3` en tête est remplacé par le Python du `.venv` (ou `venv`) du projet s'il existe, sinon par celui qui lance ai-env.
+- `init` remplit `test` une fois, si pytest, unittest, `npm test`, `go test` ou `cargo test` est reconnu (+ `npm test` des sous-dossiers comme `frontend/`).
+- `AGENTS.md` cite les commandes partagées (`ai-env run test`…) et demande aux assistants d'enregistrer avec `--add` une commande utile qui manque, en le signalant. La ligne est recalculée à chaque `--add`, `--remove` et `context generate`.
+- Un `Makefile` posé par une version précédente d'ai-env est repris dans `commands` puis supprimé par `ai-env update` (ou `context generate`). Un Makefile écrit pour le projet est gardé, et ses cibles configurées restent citées dans `AGENTS.md`.
+- `ai-env run` seul (la liste) est autorisé sans demande pour Claude Code ; lancer une commande demande l'accord, car une commande enregistrée peut tout faire.
 
 **Choix des assistants** : sans `--agents`, `init` affiche un menu numéroté (1 à 5, puis « tous ») ; on répond par numéros ou par noms (`4` ou `copilot,gemini`). Par défaut : les assistants déjà choisis, sinon ceux installés sur la machine (marqués « installé »), sinon Claude Code. Seuls les fichiers des assistants choisis sont créés. Un assistant retiré de la liste à un nouvel `init` perd ce qu'ai-env avait posé pour lui (bloc d'instructions, règle Cursor, hooks, réglages ai-env de `.claude/settings.json`, consignes restées vides) ; le texte et les réglages de l'utilisateur sont gardés, et la configuration des modules sur la machine (`rtk init -g`…) n'est pas défaite (la commande pour le faire est affichée).
 
@@ -53,9 +69,6 @@ CLAUDE.md                 bloc ai-env : @AGENTS.md, @.ai/memory/index.md, @.ai/a
 .ai/agents/<assistant>.md consignes propres à un assistant (facultatif)
 .ai/integrations/         modules installés et leurs réglages sans secret
 .ai/local/                propre à la machine, ignoré par git
-Makefile                  make test rempli si pytest, unittest, npm test, go test ou cargo test est reconnu ;
-                          AGENTS.md ne cite que les cibles configurées (recalculé par context generate)
-                          (+ npm test des sous-dossiers comme frontend/ ; Python du .venv s'il existe)
 ```
 
 Fichiers selon les assistants : voir le tableau plus bas. Hooks : `.claude/settings.json`, `.github/hooks/ai-env.json`, `.gemini/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`. Les fichiers existants sont gardés : seuls des blocs balisés `<!-- ai-env:debut/fin -->` ou les entrées d'ai-env sont ajoutés, vos propres réglages et hooks restent.

@@ -13,11 +13,15 @@
   "settings": {
     "permissions": {
       "allow": [
-        "Bash(make *)",
+        "Bash(ai-env run *)",
         "Bash(git status*)",
         "Bash(git diff*)",
         "Bash(git log*)",
         "Bash(rtk *)"
+      ],
+      "ask": [
+        "Bash(ai-env run --add*)",
+        "Bash(ai-env run --remove*)"
       ],
       "deny": [
         "Read(./.env)",

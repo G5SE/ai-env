@@ -11,6 +11,7 @@ Les tâches de l'utilisateur sont courtes (2 h au plus) : le système de lots et
 - `docs/architecture.md` est remplacé par `.ai/memory/architecture/`.
 - Suite : essai sur un vrai projet (BIND9) avec deux assistants ; puis hook de début de session (celui de fin de session est fait). Le serveur MCP de la mémoire est écarté (2026-12-03, voir `docs/idees-ecartees.md`).
 - 2026-12-03 : assistants utilisés, Claude Code et Copilot CLI. Codex, Cursor et Gemini CLI sont gelés : support existant gardé, rien de nouveau. Prochaine étape : essai réel de Copilot CLI (hooks, protection de la mémoire sous PowerShell, serveurs MCP).
+- 2026-12-09 : `ai-env run` remplace le Makefile. À faire quand les projets existants (BIND9 compris) seront passés par `ai-env update` : retirer la reprise de l'ancien Makefile (`makefile_ai_env`, `preparer_commandes`) et son test.
 
 ## Décision du 2026-11-22 : deux projets, un dépôt
 
@@ -73,7 +74,7 @@ Idée à valider après usage : elle sert surtout sur un projet existant, moins 
 
 ### Agents spécialisés
 
-L'agent relecteur Opus est complété par un agent relecteur de sécurité, lancé en phase Vérification. La couverture de tests n'est pas un agent : c'est une commande du Makefile (make coverage). On garde peu d'agents, car chaque description est chargée en contexte.
+L'agent relecteur Opus est complété par un agent relecteur de sécurité, lancé en phase Vérification. La couverture de tests n'est pas un agent : c'est une commande du projet (`ai-env run coverage`). On garde peu d'agents, car chaque description est chargée en contexte.
 
 ## Risques et mesure du gain
 
