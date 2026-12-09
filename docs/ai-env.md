@@ -220,7 +220,7 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 
 ## 9 nonies. Hooks comptés par assistant (2026-12-04)
 
-`doctor` additionnait les hooks shell de tous les assistants : avec rtk pour Claude Code (`~/.claude/settings.json`) et pour Copilot CLI (`~/.copilot/hooks`), il signalait à tort deux hooks sur Bash. Chaque fichier de hooks est maintenant rattaché aux assistants qui le lisent (`.claude/settings.json` du projet : Claude Code et Copilot CLI ; `settings.local.json` et `~/.claude/settings.json` : Claude Code ; `~/.copilot/hooks` et `.github/hooks` : Copilot CLI), et l'alerte nomme l'assistant qui en lit plusieurs. Événements reconnus : `PreToolUse`/`preToolUse`, `BeforeTool` (Gemini CLI) ; outil : `Bash`, `*` ou un nom contenant « shell ».
+`doctor` additionnait les hooks shell de tous les assistants : avec rtk pour Claude Code (`~/.claude/settings.json`) et pour Copilot CLI (`~/.copilot/hooks`), il signalait à tort deux hooks sur Bash. Chaque fichier de hooks est maintenant rattaché aux assistants qui le lisent (`.claude/settings.json` du projet : Claude Code et Copilot CLI ; `settings.local.json` et `~/.claude/settings.json` : Claude Code ; `~/.copilot/hooks` et `.github/hooks` : Copilot CLI), et l'alerte nomme l'assistant qui en lit plusieurs. Événements reconnus : `PreToolUse`/`preToolUse`, `BeforeTool` (Gemini CLI) ; outil : `Bash`, `*` ou un nom contenant « shell ». Seuls les fichiers lus par les assistants choisis sont listés : avec Copilot CLI seul, `~/.claude/settings.json` (rtk de Claude Code) n'apparaît plus ; le `.claude/settings.json` du projet reste, car Copilot CLI le lit.
 
 ## 9 decies. `ai-env run` remplace le Makefile (2026-12-09)
 

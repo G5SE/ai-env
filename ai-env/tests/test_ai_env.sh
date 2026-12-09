@@ -468,6 +468,13 @@ verifie "un hook rtk pour chacun : listés, pas additionnés" 'grep -q "Bash (ut
 echo '{"version":1,"hooks":{"preToolUse":[{"type":"command","bash":"autre-filtre"}]}}' > "$HOME/.copilot/hooks/autre.json"
 python3 "$AE" --dir "$P17" --catalog "$CATS" doctor < /dev/null > "$T/h2.txt" 2>&1
 verifie "deux hooks shell lus par Copilot CLI (PreToolUse et preToolUse) : signalés pour lui seul" 'grep -q "plusieurs hooks PreToolUse sur Bash pour Copilot CLI" "$T/h2.txt" && ! grep -q "sur Bash pour Claude Code" "$T/h2.txt"'
+P18="$T/projet18"; mkdir -p "$P18"
+python3 "$AE" --dir "$P18" --catalog "$CATS" init --yes --profile minimal --agents copilot < /dev/null > /dev/null
+mkdir -p "$P18/.claude"; echo '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"filtre-projet"}]}]}}' > "$P18/.claude/settings.json"
+rm -f "$HOME/.copilot/hooks/autre.json"   # reste : rtk de Copilot CLI et rtk de Claude Code
+python3 "$AE" --dir "$P18" --catalog "$CATS" doctor < /dev/null > "$T/h3.txt" 2>&1
+verifie "Copilot CLI seul : hooks de Claude Code (~/.claude/settings.json) non listés, .claude/settings.json du projet listé (Copilot le lit)" '! grep -q "(utilisateur)" "$T/h3.txt" && grep -q "Bash (projet)" "$T/h3.txt" && grep -q "copilot utilisateur rtk-rewrite" "$T/h3.txt"'
+verifie "Copilot CLI seul : son rtk et le hook du projet comptés ensemble" 'grep -q "plusieurs hooks PreToolUse sur Bash pour Copilot CLI" "$T/h3.txt"'
 rm -rf "$HOME/.copilot" "$HOME/.claude/settings.json"
 
 echo "Fins de ligne"
