@@ -409,6 +409,23 @@ f = sys.argv[1]; t = open(f).read()
 open(f, "w").write(t.replace("  deux: \"[echo un > un.txt, exit 4, echo trois > trois.txt]\"", "  deux: [echo un > un.txt, exit 4, echo trois > trois.txt]"))' "$P13/.ai/config.yaml"
 s13 run deux > /dev/null 2>&1; code=$?
 verifie "liste : lancée dans l'ordre depuis la racine, arrêt au premier échec" '[ $code -eq 4 ] && [ -f "$P13/un.txt" ] && [ ! -e "$P13/trois.txt" ]'
+s13 run deux > "$T/kg0.txt" 2>&1
+verifie "arrêt au premier échec : étapes non lancées signalées, pas de bilan" 'grep -q "1 étape(s) non lancée(s)" "$T/kg0.txt" && ! grep -q "Bilan" "$T/kg0.txt"'
+rm -f "$P13/un.txt" "$P13/trois.txt"
+s13 run deux --keep-going > "$T/kg1.txt" 2>&1; code=$?
+verifie "--keep-going : toutes les étapes lancées, code du premier échec, bilan par étape" '[ $code -eq 4 ] && [ -f "$P13/un.txt" ] && [ -f "$P13/trois.txt" ] && grep -q "^Bilan de deux :" "$T/kg1.txt" && grep -q "✓ echo un > un.txt" "$T/kg1.txt" && grep -q "✗ exit 4 .*(code 4)" "$T/kg1.txt" && grep -q "✓ echo trois > trois.txt" "$T/kg1.txt"'
+rm -f "$P13/un.txt" "$P13/trois.txt"
+s13 run --add reussit "[echo un > un.txt, echo deux > deux.txt]" > /dev/null 2>&1
+python3 -c 'import sys
+f = sys.argv[1]; t = open(f).read()
+open(f, "w").write(t.replace("  reussit: \"[echo un > un.txt, echo deux > deux.txt]\"", "  reussit: [echo un > un.txt, echo deux > deux.txt]"))' "$P13/.ai/config.yaml"
+s13 run reussit -k > "$T/kg2.txt" 2>&1; code=$?
+verifie "--keep-going : tout réussit, code 0 et aucun ✗" '[ $code -eq 0 ] && grep -q "^Bilan de reussit :" "$T/kg2.txt" && ! grep -q "✗" "$T/kg2.txt"'
+rm -f "$P13/un.txt" "$P13/deux.txt"
+s13 run --dry-run reussit -k > "$T/kg3.txt" 2>&1
+verifie "--dry-run avec --keep-going : rien n'est lancé, pas de bilan" '[ ! -e "$P13/un.txt" ] && ! grep -q "Bilan" "$T/kg3.txt"'
+rm -f "$P13/un.txt" "$P13/deux.txt" "$P13/trois.txt"
+s13 run --remove reussit > /dev/null
 s13 run inconnue > "$T/inc.txt" 2>&1; code=$?
 verifie "commande inconnue : erreur claire" '[ $code -eq 2 ] && grep -q "Commande inconnue : inconnue" "$T/inc.txt"'
 s13 run --remove echoue > /dev/null; s13 run --remove deux > /dev/null
@@ -438,12 +455,23 @@ s13 run --shell wsl:docker-infomil > /dev/null
 FW="$T/faux-wsl"; mkdir -p "$FW"; printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/wsl-args.txt"\n' "$T" > "$FW/wsl"; chmod +x "$FW/wsl"
 PATH="$FW:$PATH" s13 run args -- "a b" > /dev/null 2>&1; code=$?
 verifie_unix "wsl : distribution, dossier, bash -lc sans shell par défaut, python3 de Linux" '[ $code -eq 0 ] && [ "$(sed -n "1,3p;5,7p" "$T/wsl-args.txt" | tr "\n" " ")" = "-d docker-infomil --cd --exec bash -lc " ] && [ "$(sed -n 4p "$T/wsl-args.txt")" = "$P13" ] && sed -n 8p "$T/wsl-args.txt" | grep -q "^python3 -c .*'"'"'a b'"'"'$"'
+rm -f "$T/wsl-args.txt"; s13 run --shell --no-login > /dev/null
+verifie "--no-login : noté dans .ai/local/config.yaml, shell conservé, affiché par --shell" 'grep -qx "shell_login: false" "$P13/.ai/local/config.yaml" && grep -qx "shell: wsl:docker-infomil" "$P13/.ai/local/config.yaml" && s13 run --shell | grep -q "sans shell de connexion"'
+PATH="$FW:$PATH" s13 run args -- "a b" > /dev/null 2>&1; code=$?
+verifie_unix "wsl --no-login : bash -c et non bash -lc" '[ $code -eq 0 ] && [ "$(sed -n 6,7p "$T/wsl-args.txt" | tr "\n" " ")" = "bash -c " ]'
+s13 run --shell --login > /dev/null
+verifie "--login : shell_login retiré, shell conservé" '! grep -q "shell_login" "$P13/.ai/local/config.yaml" && grep -qx "shell: wsl:docker-infomil" "$P13/.ai/local/config.yaml"'
+s13 run --shell wsl:docker-infomil --no-login > /dev/null
+verifie "--shell avec --no-login en une fois" 'grep -qx "shell_login: false" "$P13/.ai/local/config.yaml"'
+s13 run --shell --no-login deux > "$T/shl.txt" 2>&1; code=$?
+verifie "--no-login avec un nom de commande : refusé" '[ $code -ne 0 ] && grep -q "s.utilise seul" "$T/shl.txt"'
+s13 run --shell wsl:docker-infomil --login > /dev/null
 rm -f "$T/wsl-args.txt"; PATH="$FW:$PATH" s13 run systeme > /dev/null 2>&1
 verifie_unix "wsl : commande non marquée lancée hors WSL" '[ ! -e "$T/wsl-args.txt" ]'
 s13 run args > "$T/sh3.txt" 2>&1; code=$?
 verifie_unix "wsl absent : erreur claire" '[ $code -ne 0 ] && grep -q "wsl introuvable" "$T/sh3.txt"'
 s13 run --shell none > /dev/null
-verifie "--shell none : réglage retiré" '! grep -q "shell:" "$P13/.ai/local/config.yaml"'
+verifie "--shell none : réglage retiré" '! grep -q "shell" "$P13/.ai/local/config.yaml"'
 s13 run --remove syntaxe > /dev/null; s13 run --remove args > /dev/null; s13 run --remove systeme > /dev/null
 verifie "--remove : marque retirée, unix_commands supprimé quand vide" '! grep -q "unix_commands" "$P13/.ai/config.yaml"'
 rm -f "$P13/b.txt" "$P13/c.txt" "$P13/args.txt"

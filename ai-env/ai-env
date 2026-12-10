@@ -2381,10 +2381,16 @@ def shell_unix(shell):
     return shell or (None if os.name == "nt" else "bash")
 
 
-def lancement(d, cmd, shell):
+def shell_login(ctx):
+    """Les commandes WSL passent-elles par un shell de connexion (bash -l, profils chargés) ? Oui sauf shell_login: false."""
+    texte = ctx.lire(CONFIG_LOCALE) if ctx.chemin(CONFIG_LOCALE).exists() else ""
+    return lire_yaml(texte, CONFIG_LOCALE).get("shell_login") is not False if texte else True
+
+
+def lancement(d, cmd, shell, login=True):
     """Arguments de subprocess.run : la ligne et shell=True pour le shell du système (shell None) ; sinon bash ou WSL,
     lancés sans cmd.exe. WSL avec --exec : les arguments arrivent tels quels à bash, sans être relus par le shell par défaut
-    de la distribution."""
+    de la distribution. login=False : bash -c au lieu de bash -lc, sans les profils de la distribution (bannière, PATH)."""
     if not shell:
         return commande_shell(d, cmd), True
     if shell == "bash":
@@ -2394,36 +2400,47 @@ def lancement(d, cmd, shell):
     if not wsl:
         raise Erreur(f"wsl introuvable : le shell {shell} ne sert que sous Windows (ai-env run --shell none pour le retirer)")
     distribution = shell.partition(":")[2]
-    return ([wsl] + (["-d", distribution] if distribution else []) + ["--cd", str(d), "--exec", "bash", "-lc",
-                                                                       commande_wsl(d, cmd)]), False
+    return ([wsl] + (["-d", distribution] if distribution else []) + ["--cd", str(d), "--exec", "bash",
+                                                                       "-lc" if login else "-c", commande_wsl(d, cmd)]), False
 
 
-def regler_shell(ctx, valeur):
-    if valeur == "":
+def regler_shell(ctx, valeur, login=None):
+    """valeur : "" (afficher, ou ne changer que login), "none" (tout retirer), ou un shell. login : True, False ou None (inchangé)."""
+    if valeur == "" and login is None:
         actuel = shell_local(ctx)
         print(f"Shell des commandes unix sur cette machine : {actuel or shell_unix(None) or 'non réglé'}"
-              + ("" if actuel else " (régler : ai-env run --shell bash|wsl|wsl:<distribution>)"))
+              + ("" if actuel else " (régler : ai-env run --shell bash|wsl|wsl:<distribution>)")
+              + ("" if shell_login(ctx) else " ; WSL sans shell de connexion (--login pour le rétablir)"))
         return 0
-    valeur = None if valeur == "none" else verifier_shell(valeur)
+    valeur = None if valeur == "none" else verifier_shell(valeur) if valeur else valeur
     texte = ctx.lire(CONFIG_LOCALE) if ctx.chemin(CONFIG_LOCALE).exists() else ""
     reglages = lire_yaml(texte, CONFIG_LOCALE) if texte else {}
-    if valeur:
-        reglages["shell"] = valeur
-    else:
+    if valeur is None:
         reglages.pop("shell", None)
+        reglages.pop("shell_login", None)
+    elif valeur:
+        reglages["shell"] = valeur
+    if valeur is not None and login is not None:
+        if login:
+            reglages.pop("shell_login", None)
+        else:
+            reglages["shell_login"] = False
     nouveau = ("# Réglages propres à cette machine, ignorés par Git.\n"
                + "".join(f"{k}: {yaml_valeur(v)}\n" for k, v in reglages.items()))
-    ctx.ecrire(CONFIG_LOCALE, nouveau, f"shell des commandes unix : {valeur or 'par défaut'} ({CONFIG_LOCALE})")
+    quoi = f"shell des commandes unix : {'par défaut' if valeur is None else valeur or shell_local(ctx) or 'par défaut'}"
+    if login is not None:
+        quoi += " (sans shell de connexion)" if not login else " (avec shell de connexion)"
+    ctx.ecrire(CONFIG_LOCALE, nouveau, f"{quoi} ({CONFIG_LOCALE})")
     return 0
 
 
 def cmd_run(ctx, args):
     if not ctx.chemin(CONFIG).exists():
         raise Erreur(f"{CONFIG} absent : lancer d'abord ai-env init.")
-    if args.shell is not None:
-        if args.ajouter or args.retirer or args.nom:
-            raise Erreur("--shell s'utilise seul : ai-env run --shell [bash|wsl|wsl:<distribution>|none]")
-        return regler_shell(ctx, args.shell)
+    if args.shell is not None or args.login is not None:
+        if args.ajouter or args.retirer or args.nom or args.keep_going:
+            raise Erreur("--shell s'utilise seul : ai-env run --shell [bash|wsl|wsl:<distribution>|none] [--login|--no-login]")
+        return regler_shell(ctx, args.shell or "", args.login)
     if args.unix and (args.local or not args.ajouter):
         raise Erreur("--unix s'utilise avec --add, pour une commande partagée (pas --local)")
     if args.ajouter or args.retirer:
@@ -2492,15 +2509,26 @@ def cmd_run(ctx, args):
             raise Erreur(f"{args.nom} lance plusieurs commandes : arguments supplémentaires impossibles")
         sup = subprocess.list2cmdline(args.extra) if os.name == "nt" and not shell else shlex.join(args.extra)
         cmds = [cmds[0] + " " + sup]
+    login = shell_login(ctx)
+    resultats = []   # (commande, code) des étapes lancées
     for cmd in cmds:
         print(f"> {cmd}" + (f"   ({shell})" if shell else ""), flush=True)
         if ctx.essai:
             continue
-        ligne, par_shell = lancement(ctx.dossier, cmd, shell)
+        ligne, par_shell = lancement(ctx.dossier, cmd, shell, login)
         code = subprocess.run(ligne, shell=par_shell, cwd=ctx.dossier).returncode
-        if code != 0:
+        resultats.append((cmd, code))
+        if code != 0 and not args.keep_going:
+            restantes = len(cmds) - len(resultats)
+            if restantes:
+                print(f"{restantes} étape(s) non lancée(s) après l'échec (--keep-going pour lancer toutes les étapes)",
+                      file=sys.stderr)
             return code
-    return 0
+    if args.keep_going and len(resultats) > 1:
+        print(f"Bilan de {args.nom} :")
+        for cmd, code in resultats:
+            print(f"  {'✓' if code == 0 else '✗'} {cmd}" + ("" if code == 0 else f"   (code {code})"))
+    return next((code for _, code in resultats if code != 0), 0)
 
 
 def cmd_context_generate(ctx, args):
@@ -3646,6 +3674,12 @@ def main(argv=None):
     ru.add_argument("--shell", nargs="?", const="", metavar="SHELL",
                     help="shell des commandes --unix sur cette machine : bash (Git Bash sous Windows), wsl, wsl:<distribution>, "
                          "none (par défaut : bash hors Windows) ; sans valeur : le réglage actuel")
+    ru.add_argument("--login", dest="login", action="store_true", default=None,
+                    help="avec --shell : WSL lance bash -lc, qui charge les profils de la distribution (par défaut)")
+    ru.add_argument("--no-login", dest="login", action="store_false",
+                    help="avec --shell : WSL lance bash -c, sans les profils de la distribution (bannière, PATH)")
+    ru.add_argument("-k", "--keep-going", action="store_true",
+                    help="liste de commandes : lancer toutes les étapes malgré un échec, puis afficher un bilan")
 
     c = s.add_parser("context", parents=[commun], help="instructions des assistants").add_subparsers(dest="action", metavar="action", required=True)
     c.add_parser("generate", parents=[commun], help="régénérer AGENTS.md, fichiers des assistants et index")
