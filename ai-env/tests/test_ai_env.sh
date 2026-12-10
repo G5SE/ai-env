@@ -85,7 +85,7 @@ verifie "consignes Claude : instructions de résumé" 'grep -q "Compact instruct
 verifie "codex : rien à générer, il lit AGENTS.md" '[ -f "$P/.ai/agents/codex.md" ] && [ ! -e "$P/.cursor" ] && [ ! -e "$P/GEMINI.md" ]'
 verifie "index de la mémoire créé" 'grep -q "mémoire vide" "$P/.ai/memory/index.md"'
 verifie "pas de Makefile ; ai-env run test reconnu (pytest) dans config.yaml" '[ ! -e "$P/Makefile" ] && grep -qx "  test: python -m pytest -q" "$P/.ai/config.yaml"'
-verifie "AGENTS.md : commandes du projet par ai-env run, consigne d'ajout" 'grep -q "Commandes du projet : \`ai-env run test\` (détail : \`ai-env run\`)" "$P/AGENTS.md" && grep -q "ai-env run --add <nom>" "$P/AGENTS.md" && ! grep -q "make " "$P/AGENTS.md"'
+verifie "AGENTS.md : commandes du projet par ai-env run, consignes d'ajout et de correction" 'grep -q "Commandes du projet : \`ai-env run test\` (détail : \`ai-env run\`)" "$P/AGENTS.md" && grep -q "ai-env run --add <nom>" "$P/AGENTS.md" && grep -q "ne marche plus, la corriger (\`--add\` avec le même nom) ou la retirer (\`ai-env run --remove <nom>\`" "$P/AGENTS.md" && ! grep -q "make " "$P/AGENTS.md"'
 verifie "ai-env run : liste les commandes" 'run run | grep -q "test *python -m pytest -q"'
 mkdir -p "$T/fauxpy/pytest"; : > "$T/fauxpy/pytest/__init__.py"
 printf 'import sys\nprint("faux pytest", sys.argv[1:])\n' > "$T/fauxpy/pytest/__main__.py"
