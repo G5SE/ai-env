@@ -85,7 +85,7 @@ verifie "consignes Claude : instructions de résumé" 'grep -q "Compact instruct
 verifie "codex : rien à générer, il lit AGENTS.md" '[ -f "$P/.ai/agents/codex.md" ] && [ ! -e "$P/.cursor" ] && [ ! -e "$P/GEMINI.md" ]'
 verifie "index de la mémoire créé" 'grep -q "mémoire vide" "$P/.ai/memory/index.md"'
 verifie "pas de Makefile ; ai-env run test reconnu (pytest) dans config.yaml" '[ ! -e "$P/Makefile" ] && grep -qx "  test: python -m pytest -q" "$P/.ai/config.yaml"'
-verifie "AGENTS.md : commandes du projet par ai-env run, consignes d'ajout et de correction" 'grep -q "Commandes du projet : \`ai-env run test\` (détail : \`ai-env run\`)" "$P/AGENTS.md" && grep -q "ai-env run --add <nom>" "$P/AGENTS.md" && grep -q "ne marche plus, la corriger (\`--add\` avec le même nom) ou la retirer (\`ai-env run --remove <nom>\`" "$P/AGENTS.md" && ! grep -q "make " "$P/AGENTS.md"'
+verifie "AGENTS.md : commandes du projet par ai-env run, consignes d'ajout et de correction" 'grep -q "Commandes du projet : \`ai-env run test\` (détail : \`ai-env run\`)" "$P/AGENTS.md" && grep -q "ai-env run --add <nom>" "$P/AGENTS.md" && grep -q "(\`--unix\` si elle demande un shell Unix" "$P/AGENTS.md" && grep -q "ne marche plus, la corriger (\`--add\` avec le même nom) ou la retirer (\`ai-env run --remove <nom>\`" "$P/AGENTS.md" && ! grep -q "make " "$P/AGENTS.md"'
 verifie "ai-env run : liste les commandes" 'run run | grep -q "test *python -m pytest -q"'
 mkdir -p "$T/fauxpy/pytest"; : > "$T/fauxpy/pytest/__init__.py"
 printf 'import sys\nprint("faux pytest", sys.argv[1:])\n' > "$T/fauxpy/pytest/__main__.py"
@@ -414,28 +414,39 @@ verifie "commande inconnue : erreur claire" '[ $code -eq 2 ] && grep -q "Command
 s13 run --remove echoue > /dev/null; s13 run --remove deux > /dev/null
 verifie "--remove : retirée" '! grep -q "echoue\|deux" "$P13/.ai/config.yaml"'
 
-echo "ai-env run --shell : bash ou WSL, réglé pour la machine"
+echo "ai-env run --unix et --shell : commandes unix lancées par bash ou dans WSL"
 s13 run --shell > "$T/sh0.txt"
-verifie "--shell sans valeur : shell du système par défaut" 'grep -q "Shell d.ai-env run sur cette machine : celui du système" "$T/sh0.txt"'
+verifie_unix "--shell sans valeur : bash par défaut hors Windows" 'grep -q "Shell des commandes unix sur cette machine : bash (régler" "$T/sh0.txt"'
 s13 run --shell cmd > "$T/sh1.txt" 2>&1; code=$?
 verifie "--shell inconnu : refusé" '[ $code -ne 0 ] && grep -q "Shell inconnu : cmd" "$T/sh1.txt" && [ ! -e "$P13/.ai/local/config.yaml" ]'
+s13 run --local --add x "echo x" --unix > "$T/sh1b.txt" 2>&1; code=$?
+verifie "--unix refusé avec --local" '[ $code -ne 0 ] && grep -q "pas --local" "$T/sh1b.txt"'
+s13 run --add syntaxe "[[ 1 == 1 ]] && echo oui > b.txt" --unix > /dev/null
+s13 run --add args "python -c \"import sys; open('args.txt','w').write('|'.join(sys.argv[1:]))\"" --unix > /dev/null
+s13 run --add systeme "[[ 1 == 1 ]] && echo oui > c.txt" > /dev/null
+verifie "--unix : noté dans unix_commands de config.yaml" 'grep -qx "unix_commands: \[syntaxe, args\]" "$P13/.ai/config.yaml"'
+s13 run --add syntaxe "[[ 2 == 2 ]] && echo oui > b.txt" > /dev/null
+verifie "--add sans --unix : la marque est gardée" 'grep -qx "unix_commands: \[syntaxe, args\]" "$P13/.ai/config.yaml" && grep -q "2 == 2" "$P13/.ai/config.yaml"'
 s13 run --shell bash > /dev/null
 verifie "--shell bash : noté dans .ai/local/config.yaml (ignoré par Git)" 'grep -qx "shell: bash" "$P13/.ai/local/config.yaml" && [ -z "$(git -C "$P13" status --porcelain -- .ai/local)" ]'
-s13 run --local --add syntaxe "[[ 1 == 1 ]] && echo oui > b.txt" > /dev/null
-s13 run --local --add args "python -c \"import sys; open('args.txt','w').write('|'.join(sys.argv[1:]))\"" > /dev/null
-s13 run syntaxe > /dev/null 2>&1; s13 run args -- "a b" c > /dev/null 2>&1
-verifie "bash : syntaxe bash comprise, python du projet, arguments transmis" 'grep -qx oui "$P13/b.txt" && [ "$(cat "$P13/args.txt")" = "a b|c" ]'
+s13 run syntaxe > /dev/null 2>&1; s13 run args -- "a b" c > /dev/null 2>&1; s13 run systeme > /dev/null 2>&1
+verifie "unix : syntaxe bash comprise, python du projet, arguments transmis" 'grep -qx oui "$P13/b.txt" && [ "$(cat "$P13/args.txt")" = "a b|c" ]'
+verifie "commande non marquée : shell du système, pas bash" '[ ! -e "$P13/c.txt" ]'
 s13 run > "$T/sh2.txt"
-verifie "liste : shell de la machine affiché" 'grep -q "Lancées par : bash (cette machine" "$T/sh2.txt"'
+verifie "liste : commandes unix marquées, shell affiché" 'grep -q "^  syntaxe .*(unix)$" "$T/sh2.txt" && ! grep -q "^  systeme .*(unix)" "$T/sh2.txt" && grep -q "Commandes unix lancées par : bash" "$T/sh2.txt"'
 s13 run --shell wsl:docker-infomil > /dev/null
 FW="$T/faux-wsl"; mkdir -p "$FW"; printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/wsl-args.txt"\n' "$T" > "$FW/wsl"; chmod +x "$FW/wsl"
 PATH="$FW:$PATH" s13 run args -- "a b" > /dev/null 2>&1; code=$?
 verifie_unix "wsl : distribution, dossier, bash -lc sans shell par défaut, python3 de Linux" '[ $code -eq 0 ] && [ "$(sed -n "1,3p;5,7p" "$T/wsl-args.txt" | tr "\n" " ")" = "-d docker-infomil --cd --exec bash -lc " ] && [ "$(sed -n 4p "$T/wsl-args.txt")" = "$P13" ] && sed -n 8p "$T/wsl-args.txt" | grep -q "^python3 -c .*'"'"'a b'"'"'$"'
+rm -f "$T/wsl-args.txt"; PATH="$FW:$PATH" s13 run systeme > /dev/null 2>&1
+verifie_unix "wsl : commande non marquée lancée hors WSL" '[ ! -e "$T/wsl-args.txt" ]'
 s13 run args > "$T/sh3.txt" 2>&1; code=$?
 verifie_unix "wsl absent : erreur claire" '[ $code -ne 0 ] && grep -q "wsl introuvable" "$T/sh3.txt"'
 s13 run --shell none > /dev/null
-verifie "--shell none : retour au shell du système" '! grep -q "shell:" "$P13/.ai/local/config.yaml"'
-rm -f "$P13/.ai/local/commands.yaml" "$P13/b.txt" "$P13/args.txt"
+verifie "--shell none : réglage retiré" '! grep -q "shell:" "$P13/.ai/local/config.yaml"'
+s13 run --remove syntaxe > /dev/null; s13 run --remove args > /dev/null; s13 run --remove systeme > /dev/null
+verifie "--remove : marque retirée, unix_commands supprimé quand vide" '! grep -q "unix_commands" "$P13/.ai/config.yaml"'
+rm -f "$P13/b.txt" "$P13/c.txt" "$P13/args.txt"
 
 echo "Ancien Makefile posé par ai-env : repris puis supprimé"
 python3 -c 'import re, sys
