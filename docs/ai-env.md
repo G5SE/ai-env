@@ -240,6 +240,13 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 - **Lancement** : sans `cmd.exe`. `bash` : `bash -c` (Git Bash trouvé à côté de `git.exe`, jamais le `bash.exe` de System32 qui lance WSL), chemin du Python en `/`. WSL : `wsl -d <distribution> --cd <projet> --exec bash -lc "<commande>"` ; `--exec` transmet les arguments à bash sans les faire relire par le shell par défaut de la distribution, `-l` charge le profil (PATH). `python` en tête y devient `.venv/bin/python` s'il existe (venv créé dans WSL), sinon `python3`, jamais le `python.exe` de Windows. Les arguments après `--` sont alors cités à la façon POSIX.
 - **À vérifier sur un vrai Windows** : les tests simulent `wsl` ; le passage des guillemets par `wsl.exe`, `--cd` avec un chemin Windows et le refus sans réglage restent à confirmer sur `docker-infomil`.
 
+## 9 duodecies. Shell WSL sans connexion et `--keep-going` (2026-12-10)
+
+- **Problème 1** : `bash -lc` dans WSL charge le profil de connexion, qui peut afficher une bannière (une vingtaine de lignes sur `docker-infomil`) avant chaque commande. Or `docker`, `ssh` ou `sed` sont trouvés sans `-l`.
+- **Choix 1** : réglage par machine `shell_login: false` dans `.ai/local/config.yaml`, posé par `ai-env run --shell --no-login` (ou `--shell wsl:<distribution> --no-login`) ; `--login` le retire. WSL part alors par `bash -c`. Le défaut reste `-lc` (PATH du profil). `--shell none` retire aussi ce réglage. Refusé avec un nom de commande, `--add`, `--remove` ou `--keep-going`.
+- **Problème 2** : dans une liste, le premier échec arrête tout, et on ne voit pas les autres résultats (tests Python en échec, tests du frontend jamais lancés).
+- **Choix 2** : `ai-env run <nom> --keep-going` (`-k`) lance toutes les étapes, affiche un bilan ✓/✗ par étape et rend le code de la première qui a échoué. Sans `-k`, le comportement ne change, mais les étapes non lancées sont signalées. Pas de bilan pour une commande à une seule étape ni avec `--dry-run`.
+
 ## 10. Plus tard (hors 0.1)
 
 - Hook de début de session (Claude Code d'abord). Le hook de fin de session est fait (0.1, après l'essai) : `ai-env hook stop`, réglage `rappel_memoire` (bloquer par défaut, message, non).
