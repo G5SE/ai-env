@@ -44,7 +44,7 @@ PROFILS = ["minimal", "solo", "team"]
 CHAMPS_EN = {"titre": "title", "categorie": "category", "statut": "status", "verifie": "verified",
              "fichiers": "files", "remplace": "replaces", "raison_refus": "rejection_reason"}
 STATUTS_EN = {"actif": "active", "perime": "superseded", "archive": "archived"}
-CONFIG_EN = {"projet": "project", "profil": "profile", "rappel_memoire": "stop_reminder", "commandes": "commands",
+CONFIG_EN = {"projet": "project", "profil": "profile", "rappel_memoire": "stop_reminder", "commandes": "commands", "commandes_unix": "unix_commands",
              "proteger_memoire": "protect_memory", "verifier_commit": "check_commit"}
 INDEX_EN = {"max_lignes": "max_lines"}
 VALIDATION_EN = {"humain": "human"}
@@ -1257,7 +1257,8 @@ def ligne_commandes(ctx, cfg):
         texte += f" ; Makefile : {', '.join(f'`make {c}`' for c in cibles)}"
     return (texte + ".\n"
             "  Quand tu trouves ou utilises une commande utile qui n'y est pas (test, lint, build, lancement…), l'enregistrer : "
-            "`ai-env run --add <nom> \"<commande>\"` (`--local` si elle ne vaut que pour cette machine), et le signaler.\n"
+            "`ai-env run --add <nom> \"<commande>\"` (`--unix` si elle demande un shell Unix : bash, Docker… ; "
+            "`--local` si elle ne vaut que pour cette machine), et le signaler.\n"
             "  Si une commande enregistrée ne marche plus, la corriger (`--add` avec le même nom) ou la retirer "
             "(`ai-env run --remove <nom>`, avec `--local` si elle y est), et le signaler.\n")
 
@@ -2370,9 +2371,20 @@ def bash_windows():
     raise Erreur("Git Bash introuvable : installer Git pour Windows, ou revenir au shell du système (ai-env run --shell none)")
 
 
+def commandes_unix(cfg):
+    v = cfg.get("commandes_unix")
+    return [str(x) for x in v] if isinstance(v, list) else ([str(v)] if v else [])
+
+
+def shell_unix(shell):
+    """Shell des commandes unix sur cette machine : le réglage, sinon bash hors Windows, sinon None (à régler)."""
+    return shell or (None if os.name == "nt" else "bash")
+
+
 def lancement(d, cmd, shell):
-    """Arguments de subprocess.run : la ligne et shell=True sans réglage ; sinon bash ou WSL, lancés sans cmd.exe.
-    WSL avec --exec : les arguments arrivent tels quels à bash, sans être relus par le shell par défaut de la distribution."""
+    """Arguments de subprocess.run : la ligne et shell=True pour le shell du système (shell None) ; sinon bash ou WSL,
+    lancés sans cmd.exe. WSL avec --exec : les arguments arrivent tels quels à bash, sans être relus par le shell par défaut
+    de la distribution."""
     if not shell:
         return commande_shell(d, cmd), True
     if shell == "bash":
@@ -2389,7 +2401,7 @@ def lancement(d, cmd, shell):
 def regler_shell(ctx, valeur):
     if valeur == "":
         actuel = shell_local(ctx)
-        print(f"Shell d'ai-env run sur cette machine : {actuel or 'celui du système'}"
+        print(f"Shell des commandes unix sur cette machine : {actuel or shell_unix(None) or 'non réglé'}"
               + ("" if actuel else " (régler : ai-env run --shell bash|wsl|wsl:<distribution>)"))
         return 0
     valeur = None if valeur == "none" else verifier_shell(valeur)
@@ -2401,7 +2413,7 @@ def regler_shell(ctx, valeur):
         reglages.pop("shell", None)
     nouveau = ("# Réglages propres à cette machine, ignorés par Git.\n"
                + "".join(f"{k}: {yaml_valeur(v)}\n" for k, v in reglages.items()))
-    ctx.ecrire(CONFIG_LOCALE, nouveau, f"shell d'ai-env run : {valeur or 'celui du système'} ({CONFIG_LOCALE})")
+    ctx.ecrire(CONFIG_LOCALE, nouveau, f"shell des commandes unix : {valeur or 'par défaut'} ({CONFIG_LOCALE})")
     return 0
 
 
@@ -2412,6 +2424,8 @@ def cmd_run(ctx, args):
         if args.ajouter or args.retirer or args.nom:
             raise Erreur("--shell s'utilise seul : ai-env run --shell [bash|wsl|wsl:<distribution>|none]")
         return regler_shell(ctx, args.shell)
+    if args.unix and (args.local or not args.ajouter):
+        raise Erreur("--unix s'utilise avec --add, pour une commande partagée (pas --local)")
     if args.ajouter or args.retirer:
         nom = args.ajouter[0] if args.ajouter else args.retirer
         if not re.fullmatch(r"[A-Za-z_][\w-]*", nom):
@@ -2434,30 +2448,45 @@ def cmd_run(ctx, args):
             nouveau = "# Commandes propres à cette machine (ai-env run), ignorées par Git.\n" + nouveau
         else:
             nouveau = maj_section_yaml(migrer_config_texte(texte), "commands", actuelles)
+            unix = commandes_unix(config_interne(lire_yaml(texte, rel) if texte else {}))
+            if args.retirer and nom in unix:
+                unix.remove(nom)
+            elif args.unix and nom not in unix:   # --add sans --unix garde la marque : on la retire par --remove
+                unix.append(nom)
+                quoi += " (unix)"
+            nouveau = maj_cle_yaml(nouveau, "unix_commands", unix) if unix else re.sub(
+                r"(?m)^unix_commands\s*:.*\n?", "", nouveau)
         lire_yaml(nouveau, rel)   # le fichier doit rester lisible
         ctx.ecrire(rel, nouveau, quoi)
         if not args.local:
             ecrire_bloc_agents(ctx, ctx.config())
         return 0
 
-    partagees, locales = commandes_partagees(ctx.config()), commandes_locales(ctx)
+    cfg = ctx.config()
+    partagees, locales = commandes_partagees(cfg), commandes_locales(ctx)
     toutes = {**partagees, **locales}
+    unix = [n for n in commandes_unix(cfg) if n in partagees and n not in locales]
+    shell = shell_unix(shell_local(ctx))
     if not args.nom:
         if not toutes:
             print("Aucune commande enregistrée. Ajouter : ai-env run --add <nom> \"<commande>\"")
             return 0
         print("Commandes du projet (ai-env run <nom>) :")
         for nom, v in toutes.items():
-            origine = "  (cette machine)" if nom in locales else ""
+            origine = "  (cette machine)" if nom in locales else "  (unix)" if nom in unix else ""
             print(f"  {nom:<12} {' ; '.join(liste_commandes(v))}{origine}")
-        if shell_local(ctx):
-            print(f"Lancées par : {shell_local(ctx)} (cette machine ; ai-env run --shell none pour revenir au système)")
+        if unix:
+            print(f"Commandes unix lancées par : {shell}" if shell else
+                  "Commandes unix : shell à régler sur cette machine (ai-env run --shell wsl:<distribution>, ou bash)")
         return 0
     if args.nom not in toutes:
         connues = ", ".join(toutes) or "aucune"
         raise Erreur(f"Commande inconnue : {args.nom} (connues : {connues}). Ajouter : ai-env run --add {args.nom} \"<commande>\"")
     cmds = liste_commandes(toutes[args.nom])
-    shell = shell_local(ctx)
+    if args.nom not in unix:
+        shell = None
+    elif not shell:
+        raise Erreur(f"{args.nom} demande un shell Unix : ai-env run --shell wsl:<distribution> (ou bash pour Git Bash)")
     if args.extra:
         if len(cmds) > 1:
             raise Erreur(f"{args.nom} lance plusieurs commandes : arguments supplémentaires impossibles")
@@ -3612,9 +3641,11 @@ def main(argv=None):
     ru.add_argument("--add", dest="ajouter", nargs=2, metavar=("NAME", "COMMAND"), help="enregistrer ou remplacer une commande")
     ru.add_argument("--remove", dest="retirer", metavar="NAME", help="retirer une commande")
     ru.add_argument("--local", action="store_true", help="avec --add ou --remove : commandes propres à cette machine (.ai/local/)")
+    ru.add_argument("--unix", action="store_true",
+                    help="avec --add : la commande demande un shell Unix (bash, Docker…), lancée par le shell réglé par --shell")
     ru.add_argument("--shell", nargs="?", const="", metavar="SHELL",
-                    help="où lancer les commandes sur cette machine : bash (Git Bash sous Windows), wsl, wsl:<distribution>, "
-                         "none (shell du système) ; sans valeur : le réglage actuel")
+                    help="shell des commandes --unix sur cette machine : bash (Git Bash sous Windows), wsl, wsl:<distribution>, "
+                         "none (par défaut : bash hors Windows) ; sans valeur : le réglage actuel")
 
     c = s.add_parser("context", parents=[commun], help="instructions des assistants").add_subparsers(dest="action", metavar="action", required=True)
     c.add_parser("generate", parents=[commun], help="régénérer AGENTS.md, fichiers des assistants et index")
