@@ -916,6 +916,7 @@ def modele(nom):
 
 
 COMMANDES_LOCALES = ".ai/local/commands.yaml"   # commandes propres à la machine, ignorées par Git
+CONFIG_LOCALE = ".ai/local/config.yaml"          # réglages propres à la machine (shell d'ai-env run), ignorés par Git
 COMMENTAIRE_COMMANDES = "# ai-env run <nom> : une commande, ou une liste [a, b] lancée dans l'ordre, depuis la racine du projet"
 
 
@@ -2318,19 +2319,99 @@ def commandes_locales(ctx):
     return {k: v for k, v in lire_yaml(texte, COMMANDES_LOCALES).items() if v not in (None, "", [])} if texte else {}
 
 
-def commande_shell(d, cmd):
-    """« python » en tête : Python du projet (.venv) ou celui d'ai-env, pour que la même ligne marche sous Windows et Linux."""
+def commande_shell(d, cmd, posix=False):
+    """« python » en tête : Python du projet (.venv) ou celui d'ai-env, pour que la même ligne marche sous Windows et Linux.
+    posix : la ligne part dans bash (Git Bash sous Windows), qui veut des / et des guillemets à sa façon."""
     mots = cmd.split(None, 1)
     if mots and mots[0] in ("python", "python3"):
         exe = python_du_projet(d)
-        exe = f'"{exe}"' if " " in exe else exe
+        if posix:
+            exe = shlex.quote(Path(exe).as_posix())
+        elif " " in exe:
+            exe = f'"{exe}"'
         return exe + (" " + mots[1] if len(mots) > 1 else "")
     return cmd
+
+
+def commande_wsl(d, cmd):
+    """« python » en tête dans WSL : le Python Linux du .venv s'il y en a un (créé dans WSL), sinon python3.
+    Jamais le python.exe de Windows. lexists : le lien .venv/bin/python créé par WSL n'est pas toujours suivi par Windows."""
+    mots = cmd.split(None, 1)
+    if mots and mots[0] in ("python", "python3"):
+        exe = next((rel for rel in (".venv/bin/python", "venv/bin/python") if os.path.lexists(d / rel)), "python3")
+        return exe + (" " + mots[1] if len(mots) > 1 else "")
+    return cmd
+
+
+def shell_local(ctx):
+    """Shell d'ai-env run réglé pour cette machine (bash, wsl ou wsl:<distribution>), ou None : shell du système."""
+    texte = ctx.lire(CONFIG_LOCALE) if ctx.chemin(CONFIG_LOCALE).exists() else ""
+    v = lire_yaml(texte, CONFIG_LOCALE).get("shell") if texte else None
+    return str(v) if v not in (None, "", "none") else None
+
+
+def verifier_shell(v):
+    if v == "bash" or re.fullmatch(r"wsl(:[\w.-]+)?", v):
+        return v
+    raise Erreur(f"Shell inconnu : {v} (choix : bash, wsl, wsl:<distribution>, none)")
+
+
+def bash_windows():
+    """Git Bash : à côté de git.exe. Pas le bash.exe de System32, qui lance WSL."""
+    git = shutil.which("git")
+    if git:
+        racine = Path(git).resolve().parent.parent   # …\Git\cmd\git.exe ou …\Git\bin\git.exe
+        for rel in ("bin/bash.exe", "usr/bin/bash.exe"):
+            if (racine / rel).exists():
+                return str(racine / rel)
+    b = shutil.which("bash")
+    if b and "system32" not in b.lower():
+        return b
+    raise Erreur("Git Bash introuvable : installer Git pour Windows, ou revenir au shell du système (ai-env run --shell none)")
+
+
+def lancement(d, cmd, shell):
+    """Arguments de subprocess.run : la ligne et shell=True sans réglage ; sinon bash ou WSL, lancés sans cmd.exe.
+    WSL avec --exec : les arguments arrivent tels quels à bash, sans être relus par le shell par défaut de la distribution."""
+    if not shell:
+        return commande_shell(d, cmd), True
+    if shell == "bash":
+        exe = bash_windows() if os.name == "nt" else (shutil.which("bash") or "bash")
+        return [exe, "-c", commande_shell(d, cmd, posix=True)], False
+    wsl = shutil.which("wsl")
+    if not wsl:
+        raise Erreur(f"wsl introuvable : le shell {shell} ne sert que sous Windows (ai-env run --shell none pour le retirer)")
+    distribution = shell.partition(":")[2]
+    return ([wsl] + (["-d", distribution] if distribution else []) + ["--cd", str(d), "--exec", "bash", "-lc",
+                                                                       commande_wsl(d, cmd)]), False
+
+
+def regler_shell(ctx, valeur):
+    if valeur == "":
+        actuel = shell_local(ctx)
+        print(f"Shell d'ai-env run sur cette machine : {actuel or 'celui du système'}"
+              + ("" if actuel else " (régler : ai-env run --shell bash|wsl|wsl:<distribution>)"))
+        return 0
+    valeur = None if valeur == "none" else verifier_shell(valeur)
+    texte = ctx.lire(CONFIG_LOCALE) if ctx.chemin(CONFIG_LOCALE).exists() else ""
+    reglages = lire_yaml(texte, CONFIG_LOCALE) if texte else {}
+    if valeur:
+        reglages["shell"] = valeur
+    else:
+        reglages.pop("shell", None)
+    nouveau = ("# Réglages propres à cette machine, ignorés par Git.\n"
+               + "".join(f"{k}: {yaml_valeur(v)}\n" for k, v in reglages.items()))
+    ctx.ecrire(CONFIG_LOCALE, nouveau, f"shell d'ai-env run : {valeur or 'celui du système'} ({CONFIG_LOCALE})")
+    return 0
 
 
 def cmd_run(ctx, args):
     if not ctx.chemin(CONFIG).exists():
         raise Erreur(f"{CONFIG} absent : lancer d'abord ai-env init.")
+    if args.shell is not None:
+        if args.ajouter or args.retirer or args.nom:
+            raise Erreur("--shell s'utilise seul : ai-env run --shell [bash|wsl|wsl:<distribution>|none]")
+        return regler_shell(ctx, args.shell)
     if args.ajouter or args.retirer:
         nom = args.ajouter[0] if args.ajouter else args.retirer
         if not re.fullmatch(r"[A-Za-z_][\w-]*", nom):
@@ -2369,21 +2450,25 @@ def cmd_run(ctx, args):
         for nom, v in toutes.items():
             origine = "  (cette machine)" if nom in locales else ""
             print(f"  {nom:<12} {' ; '.join(liste_commandes(v))}{origine}")
+        if shell_local(ctx):
+            print(f"Lancées par : {shell_local(ctx)} (cette machine ; ai-env run --shell none pour revenir au système)")
         return 0
     if args.nom not in toutes:
         connues = ", ".join(toutes) or "aucune"
         raise Erreur(f"Commande inconnue : {args.nom} (connues : {connues}). Ajouter : ai-env run --add {args.nom} \"<commande>\"")
     cmds = liste_commandes(toutes[args.nom])
+    shell = shell_local(ctx)
     if args.extra:
         if len(cmds) > 1:
             raise Erreur(f"{args.nom} lance plusieurs commandes : arguments supplémentaires impossibles")
-        sup = subprocess.list2cmdline(args.extra) if os.name == "nt" else shlex.join(args.extra)
+        sup = subprocess.list2cmdline(args.extra) if os.name == "nt" and not shell else shlex.join(args.extra)
         cmds = [cmds[0] + " " + sup]
     for cmd in cmds:
-        print(f"> {cmd}", flush=True)
+        print(f"> {cmd}" + (f"   ({shell})" if shell else ""), flush=True)
         if ctx.essai:
             continue
-        code = subprocess.run(commande_shell(ctx.dossier, cmd), shell=True, cwd=ctx.dossier).returncode
+        ligne, par_shell = lancement(ctx.dossier, cmd, shell)
+        code = subprocess.run(ligne, shell=par_shell, cwd=ctx.dossier).returncode
         if code != 0:
             return code
     return 0
@@ -3527,6 +3612,9 @@ def main(argv=None):
     ru.add_argument("--add", dest="ajouter", nargs=2, metavar=("NAME", "COMMAND"), help="enregistrer ou remplacer une commande")
     ru.add_argument("--remove", dest="retirer", metavar="NAME", help="retirer une commande")
     ru.add_argument("--local", action="store_true", help="avec --add ou --remove : commandes propres à cette machine (.ai/local/)")
+    ru.add_argument("--shell", nargs="?", const="", metavar="SHELL",
+                    help="où lancer les commandes sur cette machine : bash (Git Bash sous Windows), wsl, wsl:<distribution>, "
+                         "none (shell du système) ; sans valeur : le réglage actuel")
 
     c = s.add_parser("context", parents=[commun], help="instructions des assistants").add_subparsers(dest="action", metavar="action", required=True)
     c.add_parser("generate", parents=[commun], help="régénérer AGENTS.md, fichiers des assistants et index")

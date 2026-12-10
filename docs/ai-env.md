@@ -231,6 +231,13 @@ Par cohérence, tous les noms techniques passent en anglais : options (`--dir`, 
 - **Reprise** : le Makefile posé par ai-env (reconnu à `.PHONY: test lint build coverage` et à son contenu) est converti, une ligne de recette par commande, puis supprimé. Tout autre Makefile est gardé.
 - **Permissions** : `ai-env run` seul (la liste) est autorisé par ai-env. Le module `permissions-base` autorise `ai-env run *` à la place de `make *`, et demande l'accord pour `ai-env run --add*` et `--remove*` (règles `ask`, prioritaires sur `allow` dans Claude Code) : sans elles, `--add` puis `run` lancerait n'importe quelle commande sans accord. Dans un projet qui a le module, `context generate` (donc `update`) remplace `Bash(make *)` par ces permissions `ai-env run` une fois le Makefile supprimé ; il le garde si le projet a son propre Makefile.
 
+## 9 undecies. Shell de la machine pour `ai-env run` (2026-12-10)
+
+- **Problème** : sous Windows, les commandes du projet doivent souvent tourner dans une distribution WSL (Docker, outils Linux) ; écrire `wsl -d … --` dans chaque commande rendrait `config.yaml` faux sous Linux et en CI.
+- **Choix** : un réglage par machine, `shell` dans `.ai/local/config.yaml` (ignoré par Git), posé par `ai-env run --shell bash|wsl|wsl:<distribution>|none`. Les commandes partagées ne changent pas. Écartés : un bloc YAML multi-ligne ou `file:` (un script lancé par `bash script.sh` ou `python script.py` fait la même chose) et `--python` (une commande qui commence par `python` prend déjà le Python du projet). Pas de shell par commande tant que le besoin n'est pas apparu.
+- **Lancement** : sans `cmd.exe`. `bash` : `bash -c` (Git Bash trouvé à côté de `git.exe`, jamais le `bash.exe` de System32 qui lance WSL), chemin du Python en `/`. WSL : `wsl -d <distribution> --cd <projet> --exec bash -lc "<commande>"` ; `--exec` transmet les arguments à bash sans les faire relire par le shell par défaut de la distribution, `-l` charge le profil (PATH). `python` en tête y devient `.venv/bin/python` s'il existe (venv créé dans WSL), sinon `python3`, jamais le `python.exe` de Windows. Les arguments après `--` sont alors cités à la façon POSIX.
+- **À vérifier sur un vrai Windows** : les tests simulent `wsl` ; le passage des guillemets par `wsl.exe` et `--cd` avec un chemin Windows restent à confirmer sur `docker-infomil`.
+
 ## 10. Plus tard (hors 0.1)
 
 - Hook de début de session (Claude Code d'abord). Le hook de fin de session est fait (0.1, après l'essai) : `ai-env hook stop`, réglage `rappel_memoire` (bloquer par défaut, message, non).

@@ -414,6 +414,29 @@ verifie "commande inconnue : erreur claire" '[ $code -eq 2 ] && grep -q "Command
 s13 run --remove echoue > /dev/null; s13 run --remove deux > /dev/null
 verifie "--remove : retirée" '! grep -q "echoue\|deux" "$P13/.ai/config.yaml"'
 
+echo "ai-env run --shell : bash ou WSL, réglé pour la machine"
+s13 run --shell > "$T/sh0.txt"
+verifie "--shell sans valeur : shell du système par défaut" 'grep -q "Shell d.ai-env run sur cette machine : celui du système" "$T/sh0.txt"'
+s13 run --shell cmd > "$T/sh1.txt" 2>&1; code=$?
+verifie "--shell inconnu : refusé" '[ $code -ne 0 ] && grep -q "Shell inconnu : cmd" "$T/sh1.txt" && [ ! -e "$P13/.ai/local/config.yaml" ]'
+s13 run --shell bash > /dev/null
+verifie "--shell bash : noté dans .ai/local/config.yaml (ignoré par Git)" 'grep -qx "shell: bash" "$P13/.ai/local/config.yaml" && [ -z "$(git -C "$P13" status --porcelain -- .ai/local)" ]'
+s13 run --local --add syntaxe "[[ 1 == 1 ]] && echo oui > b.txt" > /dev/null
+s13 run --local --add args "python -c \"import sys; open('args.txt','w').write('|'.join(sys.argv[1:]))\"" > /dev/null
+s13 run syntaxe > /dev/null 2>&1; s13 run args -- "a b" c > /dev/null 2>&1
+verifie "bash : syntaxe bash comprise, python du projet, arguments transmis" 'grep -qx oui "$P13/b.txt" && [ "$(cat "$P13/args.txt")" = "a b|c" ]'
+s13 run > "$T/sh2.txt"
+verifie "liste : shell de la machine affiché" 'grep -q "Lancées par : bash (cette machine" "$T/sh2.txt"'
+s13 run --shell wsl:docker-infomil > /dev/null
+FW="$T/faux-wsl"; mkdir -p "$FW"; printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/wsl-args.txt"\n' "$T" > "$FW/wsl"; chmod +x "$FW/wsl"
+PATH="$FW:$PATH" s13 run args -- "a b" > /dev/null 2>&1; code=$?
+verifie_unix "wsl : distribution, dossier, bash -lc sans shell par défaut, python3 de Linux" '[ $code -eq 0 ] && [ "$(sed -n "1,3p;5,7p" "$T/wsl-args.txt" | tr "\n" " ")" = "-d docker-infomil --cd --exec bash -lc " ] && [ "$(sed -n 4p "$T/wsl-args.txt")" = "$P13" ] && sed -n 8p "$T/wsl-args.txt" | grep -q "^python3 -c .*'"'"'a b'"'"'$"'
+s13 run args > "$T/sh3.txt" 2>&1; code=$?
+verifie_unix "wsl absent : erreur claire" '[ $code -ne 0 ] && grep -q "wsl introuvable" "$T/sh3.txt"'
+s13 run --shell none > /dev/null
+verifie "--shell none : retour au shell du système" '! grep -q "shell:" "$P13/.ai/local/config.yaml"'
+rm -f "$P13/.ai/local/commands.yaml" "$P13/b.txt" "$P13/args.txt"
+
 echo "Ancien Makefile posé par ai-env : repris puis supprimé"
 python3 -c 'import re, sys
 f = sys.argv[1]; t = open(f).read()
