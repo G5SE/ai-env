@@ -1256,7 +1256,9 @@ def ligne_commandes(ctx, cfg):
         texte += f" ; Makefile : {', '.join(f'`make {c}`' for c in cibles)}"
     return (texte + ".\n"
             "  Quand tu trouves ou utilises une commande utile qui n'y est pas (test, lint, build, lancement…), l'enregistrer : "
-            "`ai-env run --add <nom> \"<commande>\"` (`--local` si elle ne vaut que pour cette machine), et le signaler.\n")
+            "`ai-env run --add <nom> \"<commande>\"` (`--local` si elle ne vaut que pour cette machine), et le signaler.\n"
+            "  Si une commande enregistrée ne marche plus, la corriger (`--add` avec le même nom) ou la retirer "
+            "(`ai-env run --remove <nom>`, avec `--local` si elle y est), et le signaler.\n")
 
 
 def ecrire_bloc_agents(ctx, cfg):
